@@ -71,6 +71,7 @@ then the Flatpak.
 - [x] Built locally, tested OK (2026-11-14). Size 108 MB (Stockfish alone
       95 MB unpacked; unused Qt parts removed in the recipe).
 - [x] Revision 1 uploaded to `edge` (2026-11-14), passed automatic review.
+- [x] Version 1.2 tested locally, uploaded as revision 2 to `edge` (2026-11-14).
 - [ ] Test from the store (`snap install opening-tree-builder --edge`),
       then release to `stable`.
 - [ ] Store page: title, summary, description, icon, screenshots.
