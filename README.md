@@ -57,7 +57,7 @@ Install OTB from the Snap Store, e.g. in Ubuntu's App Center (search for *Openin
 ```
 sudo snap install opening-tree-builder
 ```
-Stockfish is included. A Flatpak for Flathub is on its way.
+Stockfish is included.
 
 ---
 
@@ -85,7 +85,7 @@ uv run otb.py
 OTB uses [Stockfish](https://stockfishchess.org/) as its engine. Toggle the engine-switch to turn it on.     
 A blue arrow will indicate the engine's top choice, the current engine-evaluation is shown leftmost in the statusbar.
 
-**Windows and Linux (Snap / Flatpak):** Stockfish is included, nothing to set up.   
+**Windows and Linux (Snap):** Stockfish is included, nothing to set up.   
 **Mac / running from source:** install Stockfish once, OTB finds it automatically:
 ```
 brew install stockfish          # Mac

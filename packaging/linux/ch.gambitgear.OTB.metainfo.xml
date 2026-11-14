@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Store page text for Flathub and the Snap Store (snapcraft: adopt-info) -->
+<!-- Store page text for the Snap Store (snapcraft: adopt-info) -->
 <component type="desktop-application">
   <id>ch.gambitgear.OTB</id>
   <name>Opening Tree Builder</name>
@@ -70,7 +70,7 @@
         <p>Stockfish is built in, so engine evaluation works without any setup.
         Arrows and circles can be drawn on the board with the right mouse
         button, the book folder is a setting, and OTB is now available for
-        Linux as a Snap and a Flatpak.</p>
+        Linux as a Snap.</p>
       </description>
     </release>
     <release version="1.1" date="2026-11-12">

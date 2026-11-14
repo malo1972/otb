@@ -1,7 +1,6 @@
 name: opening-tree-builder
 # Title, summary, description, licence and version come from the AppStream
-# metainfo (packaging/linux/ch.gambitgear.OTB.metainfo.xml): the same text
-# the Flatpak uses on Flathub.
+# metainfo (packaging/linux/ch.gambitgear.OTB.metainfo.xml).
 adopt-info: otb
 base: core24
 grade: stable

@@ -13,12 +13,13 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
 - `README.md` – user manual; Mac/Linux install via `uv`
 - `TODO.md` – open tasks
 
-## Open task: Linux packages (Snap and Flatpak)
-See `TODO.md`, section "Linux packages: Snap and Flatpak". Both are wanted:
-Snap for Ubuntu's App Center, Flatpak for Flathub. Key decisions: OTB always
-uses Stockfish (no engine selection); bundle it inside each package so engine
-evaluation works in the sandbox; do not rely on host engines
-(`flatpak-spawn --host`).
+## Linux package: Snap
+Recipe `snap/snapcraft.yaml` (snap name `opening-tree-builder`, base core24),
+store metadata from `packaging/linux/` (AppStream metainfo, desktop file,
+icons). OTB always uses Stockfish (no engine selection); it is built from
+source into each package. Flatpak/Flathub is postponed: Flathub forbids
+AI-generated manifests and AI-made submission PRs – don't prepare Flathub
+submissions. See `TODO.md`.
 
 ## Working rules
 - Commit only when asked; commit messages in English (as in the existing history).

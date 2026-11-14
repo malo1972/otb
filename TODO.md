@@ -23,7 +23,7 @@ stays the same in each release.
   (file `projects/opening-tree-builder.html` in the gambitgear repo, then run
   `./build-de.py`).
 
-## Linux packages: Snap and Flatpak (next task, planned 2026-11-14)
+## Linux packages: Snap (Flatpak postponed)
 
 Goal: Linux users find OTB in their software centre and install it with one
 click, instead of the README's zip + `uv` + terminal steps. Both packages are
@@ -78,38 +78,11 @@ then the Flatpak.
       (snapcore/action-build, snapcore/action-publish) to the `stable` channel
       – only stable releases are found by search.
 
-### Flatpak
+### Flatpak – postponed (2026-11-14)
 
-Goal: Linux users install OTB with one click from their software centre
-(Flathub) instead of the README's zip + `uv` + terminal steps. Build and test a
-local Flatpak first; Flathub submission later.
-
-Why Flatpak: one package for all distributions (Ubuntu, Fedora, Mint, Arch …),
-Python + PyQt6 + python-chess bundled (no `uv`, no Python setup), automatic
-updates, sandbox, visibility on Flathub (link back to gambitgear.ch).
-
-Decisions so far:
-- **Bundle Stockfish inside the Flatpak.** OTB loads a UCI engine via
-  File › Select Engine…; the sandbox cannot start programs from the host by
-  default. Bundling Stockfish (GPL, like OTB) makes engine evaluation work out of
-  the box. Allowing host engines via `flatpak-spawn --host` is possible but
-  Flathub reviewers dislike it – avoid. Pre-select the bundled engine when no
-  engine is configured. (Since then OTB always uses Stockfish and has no
-  engine selection any more; the Flatpak only has to put it where
-  `_engine_path()` looks.)
-- File access (PGN, Polyglot .bin) through the normal Qt file dialog, which uses
-  the Flatpak file-chooser portal; check that open/save works in the sandbox.
-
-Steps:
-- [ ] Install the build tool: `sudo apt install flatpak-builder` (flatpak itself
-      and the flathub remote are already set up).
-- [ ] App ID (reverse domain), e.g. `ch.gambitgear.OTB`.
-- [ ] Manifest: KDE/Qt6 runtime or freedesktop runtime + PyQt6; python-chess as
-      pip module (flatpak-pip-generator); Stockfish built from source as a module.
-- [ ] Desktop file, icon (`otb_icon.png`, needs sizes / SVG), AppStream
-      metainfo (description, screenshot `screenshot.png`, release notes, licence).
-- [ ] Build and run locally (`flatpak-builder --user --install …`), test: board,
-      PGN import, Polyglot save/load, engine evaluation with bundled Stockfish.
-- [ ] README: Linux section → Flatpak install instead of uv (keep uv for Mac).
-- [ ] Later: submit to Flathub; then the website's "Install instructions
-      Mac / Linux" button could point Linux users to Flathub.
+Recipe built and linted fine, then removed. Flathub's Generative AI policy
+forbids AI-generated or AI-assisted manifests and AI-made submission PRs,
+and requires disclosing AI-generated app code (reviewer's discretion). A
+Flathub submission would have to be written and submitted by hand. Without
+Flathub, a `.flatpak` bundle on the GitHub release page remains possible.
+The sandbox code in otb.py (FLATPAK_ID) is kept.
