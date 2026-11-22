@@ -5,11 +5,10 @@
 
 ## What is it?
 
-**OTB** stands for "**O**pening **T**ree **B**uilder". I know this acronym is occupied, it's a tribute to "Over The Board" chess.
+The Acronym **OTB** (Opening Tree Builder) is a tribute to "Over The Board" chess.
 
 OTB lets you build and train your opening repertoire - saved to a universal polyglot file.    
-The polyglot format has many advantages over PGN: detection of transpositions, weigth of branches and many more:  
-https://chessprogramming.org/PolyGlot
+The polyglot format has many advantages over PGN: detection of transpositions, weigth of branches and many more: https://chessprogramming.org/PolyGlot
 
 OTB offers a $\color{#00FF00}{\text{view-mode}}$, where moves that you enter in the chessboard are **NOT** saved.
 
@@ -20,7 +19,7 @@ The color is stored inside the book file and shown within its file name (`W_`, `
 Change it via <kbd>File</kbd> &rarr; <kbd>Set Book Color</kbd>
 
 **<ins>PGN-Import</ins>**: You can expand your opening tree by importing PGN-files via <kbd>File</kbd> &rarr;   <kbd>Import PGN</kbd>.
-Before the import you can tick one or more players and choose a color: then only the games they played as White, as Black or with both colors are imported.
+Before import you can tick one or more players and choose a color: then only these games are imported.
 
 **<ins>Deletion</ins>** is done via right-click on a move (only in build-mode).   
 CAUTION: all attached branches to follow behind that node will also be deleted.  
