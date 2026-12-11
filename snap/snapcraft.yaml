@@ -93,7 +93,7 @@ parts:
     plugin: nil
     source: .
     override-build: |
-      install -Dm644 otb.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
+      install -Dm644 otb.py otb_core.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
       install -Dm644 packaging/linux/ch.gambitgear.OTB.metainfo.xml \
         -t "$CRAFT_PART_INSTALL/usr/share/metainfo"
       cp -r packaging/linux/icons "$CRAFT_PART_INSTALL/usr/share/"

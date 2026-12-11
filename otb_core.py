@@ -1,0 +1,608 @@
+# Copyright (C) 2026 [www.gambitgear.ch]
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+"""OTB's book logic, without any user interface: the Polyglot file format
+and the Book class (moves per position, transpositions, build mode,
+deleting, PGN import, search). Depends only on python-chess, so it can be
+shared by the desktop app (otb.py) and other front ends."""
+
+from __future__ import annotations
+
+import os
+import re
+import struct
+from collections import deque
+from dataclasses import dataclass
+
+import chess
+import chess.pgn
+import chess.polyglot
+
+# --------------------------------------------------------------------------
+# Polyglot book: minimal self-contained reader/writer keyed on Zobrist hash.
+# --------------------------------------------------------------------------
+
+PROMO_TO_CODE = {None: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3, chess.QUEEN: 4}
+CODE_TO_PROMO = {v: k for k, v in PROMO_TO_CODE.items()}
+
+# The Polyglot format has no header, so the repertoire color is stored in a
+# marker entry with key 0. Engines and GUIs look entries up by the hash of a
+# real position, which is never 0, so they ignore it; sorted by key it is the
+# first entry of the file. Its weight field holds the color, its learn field
+# a magic value telling it apart from other tools' key-0 entries.
+COLOR_MARKER_MAGIC = 0x4F544231  # "OTB1"
+BOOK_COLORS = {1: "White", 2: "Black", 3: "Both"}  # marker weight -> color
+BOOK_COLOR_PREFIXES = {"White": "W_", "Black": "B_", "Both": "WB_"}  # file name prefix of new books
+
+MAX_WEIGHT = 0xFFFF  # polyglot stores the weight as an unsigned 16-bit value
+
+
+@dataclass
+class BookEntry:
+    key: int
+    from_square: int
+    to_square: int
+    promotion: int  # polyglot code 0-4
+    weight: int
+    learn: int
+    resulting_key: int | None = None  # cache: hash of the position after this move.
+        # Not part of the Polyglot file format -- computed once, either at
+        # creation time (we already have a real board then) or backfilled
+        # by walking the book once after loading from disk.
+
+
+def encode_move(board: chess.Board, move: chess.Move) -> tuple[int, int, int]:
+    """Move -> (from_square, to_square, promotion_code) in Polyglot's own
+    encoding, where castling is king-captures-own-rook."""
+    to_square = move.to_square
+    if board.is_castling(move):
+        rank = chess.square_rank(move.from_square)
+        to_square = chess.square(7 if board.is_kingside_castling(move) else 0, rank)
+    return move.from_square, to_square, PROMO_TO_CODE[move.promotion]
+
+
+def decode_move(board: chess.Board, entry: BookEntry) -> chess.Move | None:
+    """BookEntry -> legal chess.Move on the given board, or None if it no
+    longer applies. Undoes Polyglot's king-captures-rook castling quirk."""
+    promo = CODE_TO_PROMO.get(entry.promotion)
+    move = chess.Move(entry.from_square, entry.to_square, promotion=promo)
+    if move in board.legal_moves:
+        return move
+    piece = board.piece_at(entry.from_square)
+    if piece and piece.piece_type == chess.KING:
+        rank = chess.square_rank(entry.from_square)
+        if entry.to_square == chess.square(7, rank):
+            alt = chess.Move(entry.from_square, chess.square(6, rank))
+            if alt in board.legal_moves:
+                return alt
+        if entry.to_square == chess.square(0, rank):
+            alt = chess.Move(entry.from_square, chess.square(2, rank))
+            if alt in board.legal_moves:
+                return alt
+    return None
+
+
+def load_book(path: str) -> tuple[list[BookEntry], str | None]:
+    """Returns the entries and the repertoire color ("White", "Black",
+    "Both"), or None if the book has no color marker."""
+    entries: list[BookEntry] = []
+    color = None
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return entries, color
+    for offset in range(0, len(data) - 15, 16):
+        key, mv, weight, learn = struct.unpack_from(">QHHI", data, offset)
+        if key == 0 and learn == COLOR_MARKER_MAGIC:
+            color = BOOK_COLORS.get(weight)
+            continue
+        to_sq = mv & 0x3F
+        from_sq = (mv >> 6) & 0x3F
+        promo = (mv >> 12) & 0x7
+        entries.append(BookEntry(key, from_sq, to_sq, promo, weight, learn))
+    return entries, color
+
+
+def _pack_entry(e: BookEntry) -> bytes:
+    return struct.pack(">QHHI", e.key, (e.promotion << 12) | (e.from_square << 6) | e.to_square, e.weight, e.learn)
+
+
+def save_book(path: str, entries: list[BookEntry], color: str | None = None) -> None:
+    ordered = sorted(entries, key=lambda e: e.key)
+    marker = b""
+    if color is not None:
+        weight = next(w for w, name in BOOK_COLORS.items() if name == color)
+        marker = struct.pack(">QHHI", 0, 0, weight, COLOR_MARKER_MAGIC)
+    data = marker + b"".join(map(_pack_entry, ordered))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def patch_book(path: str, entry: BookEntry, is_new: bool, records_before: int) -> bool:
+    """Writes one new entry or one changed weight into the book file without
+    re-packing the whole book, leaving the file exactly as save_book would.
+    records_before is the number of 16-byte records the file must hold; if
+    it doesn't, or the file isn't sorted as expected, nothing is written and
+    False is returned -- the caller then falls back to save_book."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    if len(data) != records_before * 16:
+        return False
+
+    def key_at(i: int) -> int:
+        return struct.unpack_from(">Q", data, i * 16)[0]
+
+    def bisect(after_equal: bool) -> int:
+        lo, hi = 0, records_before
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if key_at(mid) < entry.key or (after_equal and key_at(mid) == entry.key):
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
+    record = _pack_entry(entry)
+    end = bisect(after_equal=True)  # a stable sort puts a new entry last among its key
+    if is_new:
+        with open(path, "wb") as f:
+            f.write(data[:end * 16] + record + data[end * 16:])
+        return True
+    for i in range(bisect(after_equal=False), end):
+        if data[i * 16:i * 16 + 10] == record[:10]:  # same key and move
+            with open(path, "r+b") as f:
+                f.seek(i * 16)
+                f.write(record)
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------
+# PGN files
+# --------------------------------------------------------------------------
+
+_PLAYER_TAG = re.compile(r'^\[(White|Black)\s+"(.*)"\]\s*$')
+
+
+def scan_pgn_players(path: str) -> dict[str, list[int]]:
+    """Player name -> [games as White, games as Black] for a PGN file. Reads
+    only the tag lines, so it is much faster than parsing the games."""
+    players: dict[str, list[int]] = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.startswith(("[White ", "[Black ")):
+                continue
+            match = _PLAYER_TAG.match(line)
+            if match is None:
+                continue
+            name = match.group(2).replace('\\"', '"').replace("\\\\", "\\")  # as python-chess reads it
+            players.setdefault(name, [0, 0])[match.group(1) == "Black"] += 1
+    return players
+
+
+# --------------------------------------------------------------------------
+# The book: entries, their caches, and every change to them. Every change is
+# written to the file at once (build mode has no "save" step).
+# --------------------------------------------------------------------------
+
+START_KEY = chess.polyglot.zobrist_hash(chess.Board())
+
+
+class Book:
+    def __init__(self, path: str, entries: list[BookEntry] | None = None, color: str | None = None):
+        self.path = path
+        self.entries: list[BookEntry] = entries if entries is not None else []
+        self.color = color  # "White", "Black", "Both" or None (no marker yet)
+        self._key_index: dict[int, list[BookEntry]] | None = None  # see _entries_by_key
+        self._transposition_cache: set[int] | None = None  # see transposition_keys
+        self._transposition_state: tuple[dict[int, int], set[int]] | None = None
+
+    @classmethod
+    def open(cls, path: str, report=None) -> Book:
+        """Loads the book file (a missing file is an empty book).
+        report(fraction_done) is called now and then while it is prepared."""
+        entries, color = load_book(path)
+        book = cls(path, entries, color)
+        book._backfill_resulting_keys(report)
+        return book
+
+    @classmethod
+    def create(cls, path: str, color: str | None) -> Book:
+        """Writes an empty book (replacing any file at path)."""
+        save_book(path, [], color)
+        return cls(path, [], color)
+
+    def save(self) -> None:
+        save_book(self.path, self.entries, self.color)
+
+    def set_color(self, color: str) -> None:
+        """Writes the color marker; the book keeps its old color if writing fails."""
+        save_book(self.path, self.entries, color)
+        self.color = color
+
+    # --- reading -------------------------------------------------------
+
+    def _entries_by_key(self) -> dict[int, list[BookEntry]]:
+        """Position key -> its entries. Built once and kept, so looking up a
+        position doesn't scan the whole book; replacing entries resets it,
+        appending an entry updates it in place."""
+        if self._key_index is None:
+            index: dict[int, list[BookEntry]] = {}
+            for e in self.entries:
+                index.setdefault(e.key, []).append(e)
+            self._key_index = index
+        return self._key_index
+
+    def entries_at(self, board: chess.Board) -> list[BookEntry]:
+        return list(self._entries_by_key().get(chess.polyglot.zobrist_hash(board), []))
+
+    def moves_at(self, board: chess.Board) -> list[tuple[BookEntry, chess.Move]]:
+        """The book moves in this position, most weighted first (equal
+        weights in book order). Entries that don't fit the position are left out."""
+        out = []
+        for entry in sorted(self.entries_at(board), key=lambda e: e.weight, reverse=True):
+            move = decode_move(board, entry)
+            if move is not None:
+                out.append((entry, move))
+        return out
+
+    def leads_to_transposition(self, entry: BookEntry) -> bool:
+        return entry.resulting_key in self.transposition_keys()
+
+    def transposition_keys(self) -> set[int]:
+        """Positions reached by more than one distinct edge -- i.e. the
+        actual merge point where two move orders first converge.
+
+        Deliberately in-degree, not path count: once two lines converge,
+        every entry AFTER that merge point gets deduplicated down to a
+        single stored edge by add_move (same key + same move = same entry,
+        just a higher weight). A cumulative path count would treat that
+        single shared edge as "reachable 2 ways" and keep marking every
+        move for the rest of the shared line; in-degree instead only flags
+        the specific node where the convergence actually happens, which is
+        what should be marked -- not its downstream continuation.
+
+        Walks the cached resulting_key edges instead of replaying moves on
+        a board -- no move generation or hashing, so it stays fast for
+        books with hundreds of thousands of entries. Computed once and
+        then kept up to date by add_move."""
+        if self._transposition_cache is not None:
+            return self._transposition_cache
+        entries_by_key = self._entries_by_key()
+
+        in_degree: dict[int, int] = {}
+        expanded: set[int] = {START_KEY}
+        queue: deque[int] = deque([START_KEY])
+        self._transposition_state = (in_degree, expanded)  # for _add_to_transposition_cache
+
+        while queue:
+            key = queue.popleft()
+            for e in entries_by_key.get(key, []):
+                child_key = e.resulting_key
+                if child_key is None:
+                    continue  # not reachable from the start position
+                in_degree[child_key] = in_degree.get(child_key, 0) + 1
+                if child_key not in expanded:
+                    expanded.add(child_key)
+                    queue.append(child_key)
+
+        self._transposition_cache = {key for key, count in in_degree.items() if count > 1}
+        return self._transposition_cache
+
+    def lines_to(self, target_key: int, limit: int = 500) -> tuple[list[list[chess.Move]], bool]:
+        """All move sequences from the starting position to target_key,
+        found by walking resulting_key edges backwards. Returns at most
+        `limit` lines (path counts can explode combinatorially) plus a flag
+        telling whether the result was truncated."""
+        entries_by_result: dict[int, list[BookEntry]] = {}
+        for e in self.entries:
+            if e.resulting_key is not None:
+                entries_by_result.setdefault(e.resulting_key, []).append(e)
+
+        paths: list[list[BookEntry]] = []
+        on_path: set[int] = set()
+        reversed_path: list[BookEntry] = []
+
+        def walk(key: int) -> bool:
+            # returns False once the limit is hit, to stop the whole search
+            if key == START_KEY:
+                paths.append(list(reversed(reversed_path)))
+                return len(paths) < limit
+            on_path.add(key)  # guards against cycles (e.g. Nf3 Nf6 Ng1 Ng8)
+            for e in entries_by_result.get(key, []):
+                if e.key in on_path:
+                    continue
+                reversed_path.append(e)
+                keep_going = walk(e.key)
+                reversed_path.pop()
+                if not keep_going:
+                    on_path.discard(key)
+                    return False
+            on_path.discard(key)
+            return True
+
+        truncated = not walk(target_key)
+
+        move_lists: list[list[chess.Move]] = []
+        for path in paths:
+            board = chess.Board()
+            moves: list[chess.Move] = []
+            for e in path:
+                move = decode_move(board, e)
+                if move is None:
+                    break  # stale/colliding entry -- drop this line
+                moves.append(move)
+                board.push(move)
+            else:
+                move_lists.append(moves)
+        return move_lists, truncated
+
+    def path_to(self, target_key: int) -> list[chess.Move] | None:
+        """The most weighted line in the book from the starting position to
+        the position with target_key, or None if the book never reaches it.
+
+        Among all shortest move orders (transpositions have equal length;
+        restricting to shortest also keeps cycles like Nf3 Nf6 Ng1 Ng8 out),
+        picks the one with the highest total weight. Breadth-first over the
+        cached resulting_key edges gives the distances, then one pass in BFS
+        order keeps the best-scoring incoming edge per position."""
+        entries_by_key = self._entries_by_key()
+        dist: dict[int, int] = {START_KEY: 0}
+        order: list[int] = []
+        queue: deque[int] = deque([START_KEY])
+        while queue:
+            key = queue.popleft()
+            if target_key in dist and dist[key] >= dist[target_key]:
+                break  # every predecessor of the target is already expanded
+            order.append(key)
+            for e in entries_by_key.get(key, []):
+                child_key = e.resulting_key
+                if child_key is not None and child_key not in dist:
+                    dist[child_key] = dist[key] + 1
+                    queue.append(child_key)
+        if target_key not in dist:
+            return None
+
+        best: dict[int, int] = {START_KEY: 0}
+        parent: dict[int, tuple[int, BookEntry] | None] = {START_KEY: None}
+        for key in order:
+            for e in entries_by_key.get(key, []):
+                child_key = e.resulting_key
+                if child_key is None or dist.get(child_key) != dist[key] + 1:
+                    continue
+                score = best[key] + e.weight
+                if score > best.get(child_key, -1):
+                    best[child_key] = score
+                    parent[child_key] = (key, e)
+
+        path: list[BookEntry] = []
+        key = target_key
+        while parent[key] is not None:
+            key, e = parent[key]
+            path.append(e)
+        board = chess.Board()
+        moves: list[chess.Move] = []
+        for e in reversed(path):
+            move = decode_move(board, e)
+            if move is None:
+                return None  # stale/colliding entry
+            moves.append(move)
+            board.push(move)
+        return moves
+
+    # --- changing ------------------------------------------------------
+
+    def add_move(
+        self,
+        board_before: chess.Board,
+        move: chess.Move,
+        save: bool = True,
+        index: dict[tuple[int, int, int, int], BookEntry] | None = None,
+    ) -> None:
+        """Build mode: adds the move to the book, or raises its weight by
+        one if it is there already, and writes the change to the file.
+
+        index: optional (key, from, to, promo) -> entry lookup for bulk
+        imports, which saves building the per-move candidate list."""
+        key = chess.polyglot.zobrist_hash(board_before)
+        from_sq, to_sq, promo = encode_move(board_before, move)
+        if index is not None:
+            existing = index.get((key, from_sq, to_sq, promo))
+        else:
+            existing = next(
+                (e for e in self._entries_by_key().get(key, [])
+                 if e.from_square == from_sq and e.to_square == to_sq and e.promotion == promo),
+                None,
+            )
+        records_before = len(self.entries) + (self.color is not None)
+        if existing is not None:
+            existing.weight = min(existing.weight + 1, MAX_WEIGHT)
+        else:
+            # push/pop instead of copy(): copy() duplicates the whole move stack
+            board_before.push(move)
+            resulting_key = chess.polyglot.zobrist_hash(board_before)
+            board_before.pop()
+            entry = BookEntry(key, from_sq, to_sq, promo, 1, 0, resulting_key)
+            self.entries.append(entry)
+            if self._key_index is not None:
+                self._key_index.setdefault(key, []).append(entry)
+            if index is not None:
+                index[(key, from_sq, to_sq, promo)] = entry
+                self._transposition_cache = None  # bulk import: recompute once afterwards
+            else:
+                self._add_to_transposition_cache(entry)
+        if save and not patch_book(self.path, existing or entry, existing is None, records_before):
+            self.save()
+
+    def set_weight(self, entry: BookEntry, weight: int) -> None:
+        entry.weight = weight
+        self.save()
+
+    def moves_deleted_with(self, entry: BookEntry) -> list[BookEntry]:
+        """entry plus every entry that can no longer be reached once entry is
+        gone. Positions still reachable by another move order (transpositions)
+        are kept. The entry's own position counts as a root, so its subtree is
+        found even if the start position does not lead there."""
+        entries_by_key = self._entries_by_key()
+        roots = {START_KEY, entry.key}
+        before = self._reachable_keys(entries_by_key, roots)
+        after = self._reachable_keys(entries_by_key, roots, skip=entry)
+        lost = before - after
+        return [entry] + [e for e in self.entries if e.key in lost]
+
+    def delete(self, doomed: list[BookEntry]) -> None:
+        doomed_ids = {id(e) for e in doomed}  # list.remove per entry would be quadratic
+        self.entries = [e for e in self.entries if id(e) not in doomed_ids]
+        self._key_index = None
+        self._transposition_cache = None
+        self.save()
+
+    def import_pgn(
+        self, pgn_path: str, report=None, players: set[str] | None = None, color: str = "Both"
+    ) -> tuple[int, int, int] | None:
+        """Adds all games of a PGN file, every variation included, and saves
+        the book. Returns (games imported, games in the file, moves added/updated).
+
+        players: if given and not empty, only games in which one of them
+        had `color` ("White", "Black", "Both" = either) are imported.
+        report(fraction_done, game_count) -> keep_going is called every
+        few games; returns None if it asks to stop: the book is then left
+        unsaved and half-imported in memory, so open it again."""
+        def wanted(headers) -> bool:
+            return (color != "Black" and headers.get("White") in players) or (
+                color != "White" and headers.get("Black") in players)
+
+        imported = 0
+        game_count = 0
+        move_count = 0
+        total_size = os.path.getsize(pgn_path) or 1
+        index = {(e.key, e.from_square, e.to_square, e.promotion): e for e in self.entries}
+        with open(pgn_path, encoding="utf-8", errors="replace") as f:
+            while True:
+                if report is not None and game_count % 20 == 0 and game_count:
+                    if not report(min(f.tell() / total_size, 1.0), game_count):
+                        return None
+                if players:
+                    # headers first: skipping a game is much cheaper than parsing it
+                    offset = f.tell()
+                    headers = chess.pgn.read_headers(f)
+                    if headers is None:
+                        break
+                    if not wanted(headers):
+                        game_count += 1
+                        continue
+                    f.seek(offset)
+                game = chess.pgn.read_game(f)
+                if game is None:
+                    break
+                game_count += 1
+                imported += 1
+                move_count += self._import_game_tree(game, game.board(), index)
+        self.save()
+        return imported, game_count, move_count
+
+    # --- internals -----------------------------------------------------
+
+    def _import_game_tree(
+        self, node: chess.pgn.GameNode, board: chess.Board, index: dict[tuple[int, int, int, int], BookEntry]
+    ) -> int:
+        count = 0
+        for child in node.variations:
+            move = child.move
+            self.add_move(board, move, save=False, index=index)
+            count += 1
+            board.push(move)
+            count += self._import_game_tree(child, board, index)
+            board.pop()
+        return count
+
+    def _backfill_resulting_keys(self, report=None) -> None:
+        """Entries created this session (played moves, PGN import) already
+        have resulting_key cached at creation time. Entries just loaded
+        from a .bin file don't -- the Polyglot format has no such field --
+        so walk the book once from the starting position to fill them in.
+
+        report(fraction_done) is called periodically for progress display.
+        Zobrist hashing dominates the cost, so each position's key travels
+        with its board through the queue instead of being hashed twice."""
+        if all(e.resulting_key is not None for e in self.entries):
+            return  # nothing to backfill
+
+        entries_by_key = self._entries_by_key()
+        total = len(self.entries) or 1
+        processed = 0
+        start = chess.Board()
+        visited: set[int] = {START_KEY}
+        queue: deque[tuple[chess.Board, int]] = deque([(start, START_KEY)])
+
+        while queue:
+            board, key = queue.popleft()
+            for e in entries_by_key.get(key, []):
+                processed += 1
+                if report is not None and processed % 2000 == 0:
+                    report(min(processed / total, 1.0))
+                move = decode_move(board, e)
+                if move is None:
+                    continue
+                board.push(move)
+                child_key = chess.polyglot.zobrist_hash(board)
+                if e.resulting_key is None:
+                    e.resulting_key = child_key
+                if child_key not in visited:
+                    visited.add(child_key)
+                    queue.append((board.copy(stack=False), child_key))  # history not needed, copying it is slow
+                board.pop()
+
+    def _add_to_transposition_cache(self, entry: BookEntry) -> None:
+        """Updates the transposition cache for one newly added entry, so
+        entering a move doesn't recompute the whole book: the same walk as
+        transposition_keys, continued from the new edge."""
+        if self._transposition_cache is None:
+            return  # will be computed from scratch when next asked for
+        in_degree, expanded = self._transposition_state
+        if entry.key not in expanded:
+            return  # not reachable from the start position
+        entries_by_key = self._entries_by_key()
+        pending = [entry]
+        while pending:
+            child_key = pending.pop().resulting_key
+            if child_key is None:
+                continue
+            in_degree[child_key] = in_degree.get(child_key, 0) + 1
+            if in_degree[child_key] > 1:
+                self._transposition_cache.add(child_key)
+            if child_key not in expanded:
+                expanded.add(child_key)
+                pending.extend(entries_by_key.get(child_key, []))
+
+    @staticmethod
+    def _reachable_keys(entries_by_key: dict[int, list[BookEntry]],
+                        roots: set[int], skip: BookEntry | None = None) -> set[int]:
+        """Positions reachable from `roots` via cached resulting_key edges,
+        ignoring the entry `skip`."""
+        reached = set(roots)
+        queue: deque[int] = deque(roots)
+        while queue:
+            key = queue.popleft()
+            for e in entries_by_key.get(key, []):
+                if e is skip or e.resulting_key is None or e.resulting_key in reached:
+                    continue
+                reached.add(e.resulting_key)
+                queue.append(e.resulting_key)
+        return reached

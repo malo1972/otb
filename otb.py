@@ -24,18 +24,25 @@ import os
 import random
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import threading
-from collections import deque
-from dataclasses import dataclass
 
 import chess
 import chess.engine
 import chess.pgn
 import chess.polyglot
 import chess.svg
+
+from otb_core import (
+    BOOK_COLOR_PREFIXES,
+    BOOK_COLORS,
+    MAX_WEIGHT,
+    Book,
+    BookEntry,
+    decode_move,
+    scan_pgn_players,
+)
 
 from PyQt6.QtCore import (
     QEasingCurve,
@@ -630,59 +637,6 @@ BOARD_COLORS = {
     },
 }
 
-PROMO_TO_CODE = {None: 0, chess.KNIGHT: 1, chess.BISHOP: 2, chess.ROOK: 3, chess.QUEEN: 4}
-CODE_TO_PROMO = {v: k for k, v in PROMO_TO_CODE.items()}
-
-
-# --------------------------------------------------------------------------
-# Polyglot book: minimal self-contained reader/writer keyed on Zobrist hash.
-# --------------------------------------------------------------------------
-
-@dataclass
-class BookEntry:
-    key: int
-    from_square: int
-    to_square: int
-    promotion: int  # polyglot code 0-4
-    weight: int
-    learn: int
-    resulting_key: int | None = None  # cache: hash of the position after this move.
-        # Not part of the Polyglot file format -- computed once, either at
-        # creation time (we already have a real board then) or backfilled
-        # by walking the book once after loading from disk.
-
-
-def encode_move(board: chess.Board, move: chess.Move) -> tuple[int, int, int]:
-    """Move -> (from_square, to_square, promotion_code) in Polyglot's own
-    encoding, where castling is king-captures-own-rook."""
-    to_square = move.to_square
-    if board.is_castling(move):
-        rank = chess.square_rank(move.from_square)
-        to_square = chess.square(7 if board.is_kingside_castling(move) else 0, rank)
-    return move.from_square, to_square, PROMO_TO_CODE[move.promotion]
-
-
-def decode_move(board: chess.Board, entry: BookEntry) -> chess.Move | None:
-    """BookEntry -> legal chess.Move on the given board, or None if it no
-    longer applies. Undoes Polyglot's king-captures-rook castling quirk."""
-    promo = CODE_TO_PROMO.get(entry.promotion)
-    move = chess.Move(entry.from_square, entry.to_square, promotion=promo)
-    if move in board.legal_moves:
-        return move
-    piece = board.piece_at(entry.from_square)
-    if piece and piece.piece_type == chess.KING:
-        rank = chess.square_rank(entry.from_square)
-        if entry.to_square == chess.square(7, rank):
-            alt = chess.Move(entry.from_square, chess.square(6, rank))
-            if alt in board.legal_moves:
-                return alt
-        if entry.to_square == chess.square(0, rank):
-            alt = chess.Move(entry.from_square, chess.square(2, rank))
-            if alt in board.legal_moves:
-                return alt
-    return None
-
-
 def _settings() -> QSettings:
     return QSettings(APP_ORG, APP_NAME)
 
@@ -755,95 +709,6 @@ def _migrate_old_settings() -> None:
     if not new.contains("book_path") and os.path.exists("book.bin"):
         new.setValue("book_path", os.path.abspath("book.bin"))
     new.setValue("migrated_old_settings", True)
-
-
-# The Polyglot format has no header, so the repertoire color is stored in a
-# marker entry with key 0. Engines and GUIs look entries up by the hash of a
-# real position, which is never 0, so they ignore it; sorted by key it is the
-# first entry of the file. Its weight field holds the color, its learn field
-# a magic value telling it apart from other tools' key-0 entries.
-COLOR_MARKER_MAGIC = 0x4F544231  # "OTB1"
-BOOK_COLORS = {1: "White", 2: "Black", 3: "Both"}  # marker weight -> color
-BOOK_COLOR_PREFIXES = {"White": "W_", "Black": "B_", "Both": "WB_"}  # file name prefix of new books
-
-
-def load_book(path: str) -> tuple[list[BookEntry], str | None]:
-    """Returns the entries and the repertoire color ("White", "Black",
-    "Both"), or None if the book has no color marker."""
-    entries: list[BookEntry] = []
-    color = None
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except FileNotFoundError:
-        return entries, color
-    for offset in range(0, len(data) - 15, 16):
-        key, mv, weight, learn = struct.unpack_from(">QHHI", data, offset)
-        if key == 0 and learn == COLOR_MARKER_MAGIC:
-            color = BOOK_COLORS.get(weight)
-            continue
-        to_sq = mv & 0x3F
-        from_sq = (mv >> 6) & 0x3F
-        promo = (mv >> 12) & 0x7
-        entries.append(BookEntry(key, from_sq, to_sq, promo, weight, learn))
-    return entries, color
-
-
-def _pack_entry(e: BookEntry) -> bytes:
-    return struct.pack(">QHHI", e.key, (e.promotion << 12) | (e.from_square << 6) | e.to_square, e.weight, e.learn)
-
-
-def save_book(path: str, entries: list[BookEntry], color: str | None = None) -> None:
-    ordered = sorted(entries, key=lambda e: e.key)
-    marker = b""
-    if color is not None:
-        weight = next(w for w, name in BOOK_COLORS.items() if name == color)
-        marker = struct.pack(">QHHI", 0, 0, weight, COLOR_MARKER_MAGIC)
-    data = marker + b"".join(map(_pack_entry, ordered))
-    with open(path, "wb") as f:
-        f.write(data)
-
-
-def patch_book(path: str, entry: BookEntry, is_new: bool, records_before: int) -> bool:
-    """Writes one new entry or one changed weight into the book file without
-    re-packing the whole book, leaving the file exactly as save_book would.
-    records_before is the number of 16-byte records the file must hold; if
-    it doesn't, or the file isn't sorted as expected, nothing is written and
-    False is returned -- the caller then falls back to save_book."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError:
-        return False
-    if len(data) != records_before * 16:
-        return False
-
-    def key_at(i: int) -> int:
-        return struct.unpack_from(">Q", data, i * 16)[0]
-
-    def bisect(after_equal: bool) -> int:
-        lo, hi = 0, records_before
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if key_at(mid) < entry.key or (after_equal and key_at(mid) == entry.key):
-                lo = mid + 1
-            else:
-                hi = mid
-        return lo
-
-    record = _pack_entry(entry)
-    end = bisect(after_equal=True)  # a stable sort puts a new entry last among its key
-    if is_new:
-        with open(path, "wb") as f:
-            f.write(data[:end * 16] + record + data[end * 16:])
-        return True
-    for i in range(bisect(after_equal=False), end):
-        if data[i * 16:i * 16 + 10] == record[:10]:  # same key and move
-            with open(path, "r+b") as f:
-                f.seek(i * 16)
-                f.write(record)
-            return True
-    return False
 
 
 # --------------------------------------------------------------------------
@@ -1995,25 +1860,6 @@ class FenSearchDialog(QDialog):
             self.result_label.setText(self.search(fen))
 
 
-_PLAYER_TAG = re.compile(r'^\[(White|Black)\s+"(.*)"\]\s*$')
-
-
-def scan_pgn_players(path: str) -> dict[str, list[int]]:
-    """Player name -> [games as White, games as Black] for a PGN file. Reads
-    only the tag lines, so it is much faster than parsing the games."""
-    players: dict[str, list[int]] = {}
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            if not line.startswith(("[White ", "[Black ")):
-                continue
-            match = _PLAYER_TAG.match(line)
-            if match is None:
-                continue
-            name = match.group(2).replace('\\"', '"').replace("\\\\", "\\")  # as python-chess reads it
-            players.setdefault(name, [0, 0])[match.group(1) == "Black"] += 1
-    return players
-
-
 def _choose_folder(parent, title: str, start: str) -> str | None:
     """Folder chooser whose confirm button says "Select Folder": the stock
     one (QFileDialog.getExistingDirectory) labels it "Open" on some desktops,
@@ -2380,22 +2226,19 @@ class MainWindow(QMainWindow):
     def __init__(self, book_path: str | None):
         super().__init__()
 
-        if book_path:
-            self.book_path = book_path
-        else:
+        if not book_path:
             stored_path = _settings().value("book_path", type=str)
             if stored_path and os.path.exists(stored_path):
-                self.book_path = stored_path
+                book_path = stored_path
             else:
-                self.book_path = _default_book_path()
-        self._transposition_cache: set[int] | None = None
-        self._key_index: dict[int, list[BookEntry]] | None = None  # see _index_entries_by_key
+                book_path = _default_book_path()
+        self.book: Book  # set by _load_book; all book logic lives in otb_core
         self._autoplay_timer = QTimer(self)  # "Autoplay from here" in the line's context menu
         speed = _settings().value("play_speed", DEFAULT_PLAY_SPEED, type=str)
         self.play_speed = speed if speed in PLAY_SPEEDS_MS else DEFAULT_PLAY_SPEED
         self._autoplay_timer.setInterval(PLAY_SPEEDS_MS[self.play_speed])
         self._autoplay_timer.timeout.connect(self._autoplay_step)
-        self._load_book(self.book_path)
+        self._load_book(book_path)
         self.setWindowTitle("Opening Tree Builder")
 
         self.game_moves: list[chess.Move] = []
@@ -2608,8 +2451,8 @@ class MainWindow(QMainWindow):
     def _orient_board_to_book(self):
         """Puts the book's repertoire color at the bottom. Books for both
         colors or without a color marker leave the board as it is."""
-        if self.book_color in ("White", "Black"):
-            self.board_widget.orientation = chess.WHITE if self.book_color == "White" else chess.BLACK
+        if self.book.color in ("White", "Black"):
+            self.board_widget.orientation = chess.WHITE if self.book.color == "White" else chess.BLACK
             self.board_widget.redraw()
 
     def _set_mode(self, mode: str):
@@ -2789,7 +2632,7 @@ class MainWindow(QMainWindow):
         the book folder setting, or the current book's folder as long as
         none was chosen (or the chosen one is gone)."""
         folder = _settings().value("book_folder", "", type=str)
-        return folder if folder and os.path.isdir(folder) else os.path.dirname(self.book_path)
+        return folder if folder and os.path.isdir(folder) else os.path.dirname(self.book.path)
 
     def _book_folder_dialog(self):
         dialog = BookFolderDialog(self._book_folder(), self)
@@ -2801,12 +2644,11 @@ class MainWindow(QMainWindow):
             self, "Open Polyglot book", self._book_folder(), "Polyglot books (*.bin);;All files (*)"
         )
         if path:
-            self.book_path = path
             self._load_book(path)
             _settings().setValue("book_path", path)
             self._orient_board_to_book()
             self.refresh()
-            if self.book_color is None:
+            if self.book.color is None:
                 self._book_color_dialog()
 
     def _book_color_dialog(self):
@@ -2815,10 +2657,10 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Book Color")
         box.setIcon(QMessageBox.Icon.Question)
-        if self.book_color is None:
+        if self.book.color is None:
             box.setText("This book has no repertoire color yet.")
         else:
-            box.setText(f"This book is marked as a {self.book_color} repertoire.")
+            box.setText(f"This book is marked as a {self.book.color} repertoire.")
         box.setInformativeText(
             "Is it a repertoire for White, for Black or for both colors?\n"
             "The answer is saved as a marker in the book file."
@@ -2827,14 +2669,13 @@ class MainWindow(QMainWindow):
         box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         color = buttons.get(box.clickedButton())
-        if color is None or color == self.book_color:
+        if color is None or color == self.book.color:
             return
         try:
-            save_book(self.book_path, self.book_entries, color)
+            self.book.set_color(color)
         except OSError as error:
-            QMessageBox.warning(self, "Book Color", f"Could not write {self.book_path}:\n{error}")
+            QMessageBox.warning(self, "Book Color", f"Could not write {self.book.path}:\n{error}")
             return
-        self.book_color = color
         self._orient_board_to_book()
         self._update_status()
 
@@ -2859,15 +2700,10 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return False
         try:
-            save_book(path, [], color)
+            self.book = Book.create(path, color)
         except OSError as error:
             QMessageBox.warning(self, "New Book", f"Could not create {path}:\n{error}")
             return False
-        self.book_path = path
-        self.book_entries = []
-        self._key_index = None
-        self.book_color = color
-        self._transposition_cache = None
         _settings().setValue("book_path", path)
         self._orient_board_to_book()
         self._load_line([])  # an empty book starts from the initial position
@@ -2881,7 +2717,7 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Import PGN")
         box.setIcon(QMessageBox.Icon.Warning)
         games = "games of both colors" if color == "Both" else f"{color} games"
-        box.setText(f"This is a {self.book_color} book.")
+        box.setText(f"This is a {self.book.color} book.")
         box.setInformativeText(
             f"Importing {games} mixes both colors in one book.\n"
             f"Create a new {color} book for them instead?"
@@ -2894,7 +2730,7 @@ class MainWindow(QMainWindow):
         if box.clickedButton() == new_button:
             return self._new_book_dialog(color)
         if box.clickedButton() == anyway_button:
-            self.book_color = "Both"  # written with the import; keeps the marker truthful
+            self.book.color = "Both"  # written with the import; keeps the marker truthful
             return True
         return False
 
@@ -2905,14 +2741,14 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            dialog = ImportPgnDialog(scan_pgn_players(path), self.book_color, self)
+            dialog = ImportPgnDialog(scan_pgn_players(path), self.book.color, self)
         except OSError as error:
             QMessageBox.warning(self, "Import failed", str(error))
             return
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         players, color = dialog.players(), dialog.color()
-        if players and self.book_color in ("White", "Black") and color != self.book_color:
+        if players and self.book.color in ("White", "Black") and color != self.book.color:
             if not self._confirm_color_mismatch(color):
                 return
 
@@ -2925,15 +2761,15 @@ class MainWindow(QMainWindow):
             return not progress.wasCanceled()
 
         try:
-            result = self._import_pgn_file(path, report, players, color)
+            result = self.book.import_pgn(path, report, players, color)
         except Exception as exc:  # noqa: BLE001
             progress.close()
-            self._load_book(self.book_path)  # drop the partial in-memory import
+            self._load_book(self.book.path)  # drop the partial in-memory import
             QMessageBox.warning(self, "Import failed", str(exc))
             return
         if result is None:  # cancelled: nothing was saved, restore the book
             progress.close()
-            self._load_book(self.book_path)
+            self._load_book(self.book.path)
             return
         imported, game_count, move_count = result
         progress.setLabelText("Updating view…")
@@ -2946,48 +2782,6 @@ class MainWindow(QMainWindow):
             f"Imported {imported} of {game_count} game(s) from the PGN file, "
             f"adding/updating {move_count} move(s) in the book.",
         )
-
-    def _import_pgn_file(
-        self, path: str, report=None, players: set[str] | None = None, color: str = "Both"
-    ) -> tuple[int, int, int] | None:
-        """Returns (games imported, games in the file, moves added/updated).
-
-        players: if given and not empty, only games in which one of them
-        had `color` ("White", "Black", "Both" = either) are imported.
-        report(fraction_done, game_count) -> keep_going is called every
-        few games; returns None (book left unsaved) if it asks to stop."""
-        def wanted(headers) -> bool:
-            return (color != "Black" and headers.get("White") in players) or (
-                color != "White" and headers.get("Black") in players)
-
-        imported = 0
-        game_count = 0
-        move_count = 0
-        total_size = os.path.getsize(path) or 1
-        index = {(e.key, e.from_square, e.to_square, e.promotion): e for e in self.book_entries}
-        with open(path, encoding="utf-8", errors="replace") as f:
-            while True:
-                if report is not None and game_count % 20 == 0 and game_count:
-                    if not report(min(f.tell() / total_size, 1.0), game_count):
-                        return None
-                if players:
-                    # headers first: skipping a game is much cheaper than parsing it
-                    offset = f.tell()
-                    headers = chess.pgn.read_headers(f)
-                    if headers is None:
-                        break
-                    if not wanted(headers):
-                        game_count += 1
-                        continue
-                    f.seek(offset)
-                game = chess.pgn.read_game(f)
-                if game is None:
-                    break
-                game_count += 1
-                imported += 1
-                move_count += self._import_game_tree(game, game.board(), index)
-        save_book(self.book_path, self.book_entries, self.book_color)
-        return imported, game_count, move_count
 
     def _make_progress(self, label: str, cancellable: bool) -> QProgressDialog:
         """Window-modal progress dialog: keeps the UI responsive (no "not
@@ -3007,78 +2801,8 @@ class MainWindow(QMainWindow):
             progress.setValue(int(fraction * 1000))
             QApplication.processEvents()
 
-        self.book_entries, self.book_color = load_book(path)
-        self._key_index = None
-        self._backfill_resulting_keys(report)
-        self._transposition_cache = None
+        self.book = Book.open(path, report)
         progress.close()
-
-    def _import_game_tree(
-        self, node: chess.pgn.GameNode, board: chess.Board, index: dict[tuple[int, int, int, int], BookEntry]
-    ) -> int:
-        count = 0
-        for child in node.variations:
-            move = child.move
-            self._record_book_move(board, move, save=False, index=index)
-            count += 1
-            board.push(move)
-            count += self._import_game_tree(child, board, index)
-            board.pop()
-        return count
-
-    def _path_to_key(self, target_key: int) -> list[chess.Move] | None:
-        """The most weighted line in the book from the starting position to
-        the position with target_key, or None if the book never reaches it.
-
-        Among all shortest move orders (transpositions have equal length;
-        restricting to shortest also keeps cycles like Nf3 Nf6 Ng1 Ng8 out),
-        picks the one with the highest total weight. Breadth-first over the
-        cached resulting_key edges gives the distances, then one pass in BFS
-        order keeps the best-scoring incoming edge per position."""
-        start_key = chess.polyglot.zobrist_hash(chess.Board())
-        entries_by_key = self._index_entries_by_key()
-        dist: dict[int, int] = {start_key: 0}
-        order: list[int] = []
-        queue: deque[int] = deque([start_key])
-        while queue:
-            key = queue.popleft()
-            if target_key in dist and dist[key] >= dist[target_key]:
-                break  # every predecessor of the target is already expanded
-            order.append(key)
-            for e in entries_by_key.get(key, []):
-                child_key = e.resulting_key
-                if child_key is not None and child_key not in dist:
-                    dist[child_key] = dist[key] + 1
-                    queue.append(child_key)
-        if target_key not in dist:
-            return None
-
-        best: dict[int, int] = {start_key: 0}
-        parent: dict[int, tuple[int, BookEntry] | None] = {start_key: None}
-        for key in order:
-            for e in entries_by_key.get(key, []):
-                child_key = e.resulting_key
-                if child_key is None or dist.get(child_key) != dist[key] + 1:
-                    continue
-                score = best[key] + e.weight
-                if score > best.get(child_key, -1):
-                    best[child_key] = score
-                    parent[child_key] = (key, e)
-
-        path: list[BookEntry] = []
-        key = target_key
-        while parent[key] is not None:
-            key, e = parent[key]
-            path.append(e)
-        board = chess.Board()
-        moves: list[chess.Move] = []
-        for e in reversed(path):
-            move = decode_move(board, e)
-            if move is None:
-                return None  # stale/colliding entry
-            moves.append(move)
-            board.push(move)
-        return moves
 
     def _search_fen(self, fen: str) -> str:
         """FenSearchDialog callback: jumps the board to the position if the
@@ -3087,7 +2811,7 @@ class MainWindow(QMainWindow):
             target = chess.Board(fen)
         except ValueError as exc:
             return f"Invalid FEN: {exc}"
-        moves = self._path_to_key(chess.polyglot.zobrist_hash(target))
+        moves = self.book.path_to(chess.polyglot.zobrist_hash(target))
         if moves is None:
             return "Position not found in the book."
         self._load_line(moves)
@@ -3192,7 +2916,7 @@ class MainWindow(QMainWindow):
 
     def play_move(self, move: chess.Move):
         if self.mode == "BUILD":
-            self._record_book_move(self.board, move)
+            self.book.add_move(self.board, move)
         if self.ply < len(self.game_moves) and move == self.game_moves[self.ply]:
             self.ply += 1
         else:
@@ -3200,49 +2924,6 @@ class MainWindow(QMainWindow):
             self.ply += 1
         self._rebuild_board()
         self.refresh()
-
-    def _record_book_move(
-        self,
-        board_before: chess.Board,
-        move: chess.Move,
-        save: bool = True,
-        index: dict[tuple[int, int, int, int], BookEntry] | None = None,
-    ):
-        """index: optional (key, from, to, promo) -> entry lookup for bulk
-        imports, which saves building the per-move candidate list."""
-        key = chess.polyglot.zobrist_hash(board_before)
-        from_sq, to_sq, promo = encode_move(board_before, move)
-        if index is not None:
-            existing = index.get((key, from_sq, to_sq, promo))
-        else:
-            existing = next(
-                (e for e in self._index_entries_by_key().get(key, [])
-                 if e.from_square == from_sq and e.to_square == to_sq and e.promotion == promo),
-                None,
-            )
-        records_before = len(self.book_entries) + (self.book_color is not None)
-        if existing is not None:
-            existing.weight = min(existing.weight + 1, 0xFFFF)  # polyglot weight is 16-bit
-        else:
-            # push/pop instead of copy(): copy() duplicates the whole move stack
-            board_before.push(move)
-            resulting_key = chess.polyglot.zobrist_hash(board_before)
-            board_before.pop()
-            entry = BookEntry(key, from_sq, to_sq, promo, 1, 0, resulting_key)
-            self.book_entries.append(entry)
-            if self._key_index is not None:
-                self._key_index.setdefault(key, []).append(entry)
-            if index is not None:
-                index[(key, from_sq, to_sq, promo)] = entry
-                self._transposition_cache = None  # bulk import: recompute once afterwards
-            else:
-                self._add_to_transposition_cache(entry)
-        if save and not patch_book(self.book_path, existing or entry, existing is None, records_before):
-            save_book(self.book_path, self.book_entries, self.book_color)
-
-    def _current_entries(self) -> list[BookEntry]:
-        key = chess.polyglot.zobrist_hash(self.board)
-        return list(self._index_entries_by_key().get(key, []))
 
     def _on_item_clicked(self, item: QListWidgetItem):
         entry: BookEntry = item.data(Qt.ItemDataRole.UserRole)
@@ -3258,199 +2939,8 @@ class MainWindow(QMainWindow):
         move = decode_move(self.board, entry)
         self.board_widget.set_hover_arrow((move.from_square, move.to_square) if move is not None else None)
 
-    def _index_entries_by_key(self) -> dict[int, list[BookEntry]]:
-        """Position key -> its entries. Built once and kept, so looking up a
-        position doesn't scan the whole book; whoever replaces book_entries
-        resets _key_index, appending an entry updates it in place."""
-        if self._key_index is None:
-            index: dict[int, list[BookEntry]] = {}
-            for e in self.book_entries:
-                index.setdefault(e.key, []).append(e)
-            self._key_index = index
-        return self._key_index
-
-    def _backfill_resulting_keys(self, report=None):
-        """Entries created this session (played moves, PGN import) already
-        have resulting_key cached at creation time. Entries just loaded
-        from a .bin file don't -- the Polyglot format has no such field --
-        so walk the book once from the starting position to fill them in.
-        Call this once per load, not on every refresh.
-
-        report(fraction_done) is called periodically for progress display.
-        Zobrist hashing dominates the cost, so each position's key travels
-        with its board through the queue instead of being hashed twice."""
-        if all(e.resulting_key is not None for e in self.book_entries):
-            return  # nothing to backfill
-
-        entries_by_key = self._index_entries_by_key()
-        total = len(self.book_entries) or 1
-        processed = 0
-        start = chess.Board()
-        start_key = chess.polyglot.zobrist_hash(start)
-        visited: set[int] = {start_key}
-        queue: deque[tuple[chess.Board, int]] = deque([(start, start_key)])
-
-        while queue:
-            board, key = queue.popleft()
-            for e in entries_by_key.get(key, []):
-                processed += 1
-                if report is not None and processed % 2000 == 0:
-                    report(min(processed / total, 1.0))
-                move = decode_move(board, e)
-                if move is None:
-                    continue
-                board.push(move)
-                child_key = chess.polyglot.zobrist_hash(board)
-                if e.resulting_key is None:
-                    e.resulting_key = child_key
-                if child_key not in visited:
-                    visited.add(child_key)
-                    queue.append((board.copy(stack=False), child_key))  # history not needed, copying it is slow
-                board.pop()
-
-    def _transposition_resulting_keys(self) -> set[int]:
-        """Positions reached by more than one distinct edge -- i.e. the
-        actual merge point where two move orders first converge.
-
-        Deliberately in-degree, not path count: once two lines converge,
-        every entry AFTER that merge point gets deduplicated down to a
-        single stored edge by _record_book_move (same key + same move =
-        same entry, just a higher weight). A cumulative path count would
-        treat that single shared edge as "reachable 2 ways" and keep
-        marking every move for the rest of the shared line; in-degree
-        instead only flags the specific node where the convergence
-        actually happens, which is what should be marked red -- not its
-        downstream continuation.
-
-        Walks the cached resulting_key edges instead of replaying moves on
-        a board -- no move generation or hashing, so it stays fast for
-        books with hundreds of thousands of entries."""
-        entries_by_key = self._index_entries_by_key()
-
-        in_degree: dict[int, int] = {}
-        start_key = chess.polyglot.zobrist_hash(chess.Board())
-        expanded: set[int] = {start_key}
-        queue: deque[int] = deque([start_key])
-        self._transposition_state = (in_degree, expanded)  # for _add_to_transposition_cache
-
-        while queue:
-            key = queue.popleft()
-            for e in entries_by_key.get(key, []):
-                child_key = e.resulting_key
-                if child_key is None:
-                    continue  # not reachable from the start position
-                in_degree[child_key] = in_degree.get(child_key, 0) + 1
-                if child_key not in expanded:
-                    expanded.add(child_key)
-                    queue.append(child_key)
-
-        return {key for key, count in in_degree.items() if count > 1}
-
-    def _add_to_transposition_cache(self, entry: BookEntry):
-        """Updates the transposition cache for one newly added entry, so
-        entering a move doesn't recompute the whole book: the same walk as
-        _transposition_resulting_keys, continued from the new edge."""
-        if self._transposition_cache is None:
-            return  # will be computed from scratch on the next refresh
-        in_degree, expanded = self._transposition_state
-        if entry.key not in expanded:
-            return  # not reachable from the start position
-        entries_by_key = self._index_entries_by_key()
-        pending = [entry]
-        while pending:
-            child_key = pending.pop().resulting_key
-            if child_key is None:
-                continue
-            in_degree[child_key] = in_degree.get(child_key, 0) + 1
-            if in_degree[child_key] > 1:
-                self._transposition_cache.add(child_key)
-            if child_key not in expanded:
-                expanded.add(child_key)
-                pending.extend(entries_by_key.get(child_key, []))
-
-    def _reachable_keys(self, entries_by_key: dict[int, list[BookEntry]],
-                        roots: set[int], skip: BookEntry | None = None) -> set[int]:
-        """Positions reachable from `roots` via cached resulting_key edges,
-        ignoring the entry `skip`."""
-        reached = set(roots)
-        queue: deque[int] = deque(roots)
-        while queue:
-            key = queue.popleft()
-            for e in entries_by_key.get(key, []):
-                if e is skip or e.resulting_key is None or e.resulting_key in reached:
-                    continue
-                reached.add(e.resulting_key)
-                queue.append(e.resulting_key)
-        return reached
-
-    def _entries_orphaned_by(self, entry: BookEntry) -> list[BookEntry]:
-        """entry plus every entry that can no longer be reached once entry is
-        gone. Positions still reachable by another move order (transpositions)
-        are kept. The current position counts as a root, so its subtree is
-        found even if the start position does not lead there."""
-        entries_by_key = self._index_entries_by_key()
-        roots = {chess.polyglot.zobrist_hash(chess.Board()), entry.key}
-        before = self._reachable_keys(entries_by_key, roots)
-        after = self._reachable_keys(entries_by_key, roots, skip=entry)
-        lost = before - after
-        return [entry] + [e for e in self.book_entries if e.key in lost]
-
-    def _remove_entries(self, doomed: list[BookEntry]):
-        doomed_ids = {id(e) for e in doomed}  # list.remove per entry would be quadratic
-        self.book_entries = [e for e in self.book_entries if id(e) not in doomed_ids]
-        self._key_index = None
-
-    def _move_lists_to(self, target_key: int, limit: int = 500) -> tuple[list[list[chess.Move]], bool]:
-        """All move sequences from the starting position to target_key,
-        found by walking resulting_key edges backwards. Returns at most
-        `limit` lines (path counts can explode combinatorially) plus a flag
-        telling whether the result was truncated."""
-        start_key = chess.polyglot.zobrist_hash(chess.Board())
-        entries_by_result: dict[int, list[BookEntry]] = {}
-        for e in self.book_entries:
-            if e.resulting_key is not None:
-                entries_by_result.setdefault(e.resulting_key, []).append(e)
-
-        paths: list[list[BookEntry]] = []
-        on_path: set[int] = set()
-        reversed_path: list[BookEntry] = []
-
-        def walk(key: int) -> bool:
-            # returns False once the limit is hit, to stop the whole search
-            if key == start_key:
-                paths.append(list(reversed(reversed_path)))
-                return len(paths) < limit
-            on_path.add(key)  # guards against cycles (e.g. Nf3 Nf6 Ng1 Ng8)
-            for e in entries_by_result.get(key, []):
-                if e.key in on_path:
-                    continue
-                reversed_path.append(e)
-                keep_going = walk(e.key)
-                reversed_path.pop()
-                if not keep_going:
-                    on_path.discard(key)
-                    return False
-            on_path.discard(key)
-            return True
-
-        truncated = not walk(target_key)
-
-        move_lists: list[list[chess.Move]] = []
-        for path in paths:
-            board = chess.Board()
-            moves: list[chess.Move] = []
-            for e in path:
-                move = decode_move(board, e)
-                if move is None:
-                    break  # stale/colliding entry -- drop this line
-                moves.append(move)
-                board.push(move)
-            else:
-                move_lists.append(moves)
-        return move_lists, truncated
-
     def _show_transpositions(self, entry: BookEntry):
-        move_lists, truncated = self._move_lists_to(entry.resulting_key)
+        move_lists, truncated = self.book.lines_to(entry.resulting_key)
         lines = sorted(((chess.Board().variation_san(moves), moves) for moves in move_lists), key=lambda line: line[0])
         move = decode_move(self.board, entry)
         current = self.game_moves[: self.ply] + [move] if move is not None else None
@@ -3551,26 +3041,20 @@ class MainWindow(QMainWindow):
             self._delete_move(entry)
 
     def _edit_weight(self, entry: BookEntry):
-        # polyglot stores the weight as an unsigned 16-bit value
-        weight, ok = QInputDialog.getInt(
-            self, " ", "Weight:", entry.weight, 1, 0xFFFF
-        )
+        weight, ok = QInputDialog.getInt(self, " ", "Weight:", entry.weight, 1, MAX_WEIGHT)
         if not ok or weight == entry.weight:
             return
-        entry.weight = weight
-        save_book(self.book_path, self.book_entries, self.book_color)
+        self.book.set_weight(entry, weight)
         self.refresh()
 
     def _delete_move(self, entry: BookEntry):
         move = decode_move(self.board, entry)
         if move is None:
-            self._remove_entries([entry])
-            self._transposition_cache = None
-            save_book(self.book_path, self.book_entries, self.book_color)
+            self.book.delete([entry])
             self.refresh()
             return
 
-        doomed = self._entries_orphaned_by(entry)
+        doomed = self.book.moves_deleted_with(entry)
         following = len(doomed) - 1
 
         if following > 0:
@@ -3587,9 +3071,7 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self._remove_entries(doomed)
-        self._transposition_cache = None
-        save_book(self.book_path, self.book_entries, self.book_color)
+        self.book.delete(doomed)
         self.refresh()
 
     def refresh(self):
@@ -3614,17 +3096,9 @@ class MainWindow(QMainWindow):
     def _populate_move_list(self):
         self.move_list.clear()
         self.move_list.reset_hover()
-        entries = sorted(self._current_entries(), key=lambda e: e.weight, reverse=True)
-        if self._transposition_cache is None:
-            self._transposition_cache = self._transposition_resulting_keys()
-        transposition_keys = self._transposition_cache
-
-        for entry in entries:
-            move = decode_move(self.board, entry)
-            if move is None:
-                continue
+        for entry, move in self.book.moves_at(self.board):
             label = f"{self.board.san(move)} ({entry.weight})"
-            is_transposition = entry.resulting_key in transposition_keys
+            is_transposition = self.book.leads_to_transposition(entry)
 
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, entry)
@@ -3651,9 +3125,9 @@ class MainWindow(QMainWindow):
         if self._autoplay_timer.isActive():
             msg = "Playing — click to stop"
         self.status_label.setText(msg)
-        color = f" ({self.book_color})" if self.book_color else ""
-        self.book_label.setText(f"book: {self.book_path}{color}")
-        self.book_label.setToolTip(self.book_path)
+        color = f" ({self.book.color})" if self.book.color else ""
+        self.book_label.setText(f"book: {self.book.path}{color}")
+        self.book_label.setToolTip(self.book.path)
 
 
 def main():

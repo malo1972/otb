@@ -1,11 +1,20 @@
 # CLAUDE.md – Opening Tree Builder (OTB)
 
 Desktop app to build and save a chess opening repertoire offline.
-Single-file Python app `otb.py` (PyQt6 + python-chess), licence GPL-3.0-or-later.
+Python app (PyQt6 + python-chess), licence GPL-3.0-or-later.
 Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/projects/opening-tree-builder.html
 
 ## Structure
-- `otb.py` – the whole application
+- `otb.py` – the desktop app: everything with Qt (board, lists, dialogs,
+  menus, settings, engine thread)
+- `otb_core.py` – the book logic without any user interface (Polyglot file
+  format, class `Book`: moves per position, transpositions, build mode,
+  deleting, PGN import, search). Depends only on python-chess, so other front
+  ends (e.g. an Android app) can share it. Keep Qt out of it.
+- `tests/` – unittest suite; run with
+  `uv run python -m unittest discover -s tests -t .`. The book tests run
+  twice: directly against `Book` and through MainWindow (`tests/adapters.py`).
+  Run them after every change to the book logic.
 - `pyproject.toml`, `uv.lock` – dependencies; run from source with `uv run otb.py`
 - `packaging/otb.iss` – Inno Setup script for the Windows installer `OTB-Setup.exe`
   (name has no version on purpose: the website links to
