@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Gambit Gear petrol (section colour "petrol" on gambitgear.ch) -->
+    <color name="ic_launcher_background">#062a2a</color>
+</resources>

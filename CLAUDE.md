@@ -7,10 +7,13 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
 ## Structure
 - `otb.py` – the desktop app: everything with Qt (board, lists, dialogs,
   menus, settings, engine thread)
-- `otb_core.py` – the book logic without any user interface (Polyglot file
+- `core/otb_core.py` – the book logic without any user interface (Polyglot file
   format, class `Book`: moves per position, transpositions, build mode,
   deleting, PGN import, search). Depends only on python-chess, so other front
   ends (e.g. an Android app) can share it. Keep Qt out of it.
+- `mobile/` – the Android app (Flutter); uses `core/otb_core.py` through
+  Chaquopy. Build and signing notes in `mobile/README.md`, Play Store
+  listing in `mobile/store/`
 - `tests/` – unittest suite; run with
   `uv run python -m unittest discover -s tests -t .`. The book tests run
   twice: directly against `Book` and through MainWindow (`tests/adapters.py`).

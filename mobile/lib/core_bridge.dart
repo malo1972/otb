@@ -1,0 +1,89 @@
+// Copyright (C) 2026 [www.gambitgear.ch] -- GPL-3.0-or-later, see LICENSE.txt
+//
+// Talks to the shared book logic (core/otb_core.py), which runs in Python
+// via Chaquopy: Dart -> MethodChannel -> Kotlin (MainActivity) ->
+// otb_bridge.py. Every call answers with JSON.
+
+import 'dart:convert';
+
+import 'package:dartchess/dartchess.dart';
+import 'package:flutter/services.dart';
+
+class BookInfo {
+  const BookInfo({required this.color, required this.entries});
+
+  /// "White", "Black", "Both" or null (book without a color marker)
+  final String? color;
+  final int entries;
+}
+
+class BookMove {
+  const BookMove({required this.move, required this.san, required this.weight});
+
+  /// Castling as the king's own move (e1g1), as the board draws arrows.
+  final NormalMove move;
+  final String san;
+  final int weight;
+}
+
+class CoreBridge {
+  static const _channel = MethodChannel('otb/core');
+
+  static Future<BookInfo> openBook(String path) async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('open_book', [path]) ?? '{}');
+    return BookInfo(color: json['color'] as String?, entries: json['entries'] as int? ?? 0);
+  }
+
+  /// The color marker of a book file, without replacing the open book.
+  static Future<String?> bookColor(String path) async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('book_color', [path]) ?? '{}');
+    return json['color'] as String?;
+  }
+
+  /// Book moves of the position after [line], most weighted first.
+  static Future<List<BookMove>> bookMoves(List<NormalMove> line) async {
+    final uci = line.map((m) => m.uci).join(' ');
+    final json = jsonDecode(await _channel.invokeMethod<String>('book_moves', [uci]) ?? '[]') as List;
+    return [
+      for (final m in json)
+        BookMove(move: NormalMove.fromUci(m['uci'] as String), san: m['san'] as String, weight: m['weight'] as int),
+    ];
+  }
+
+  // --- build mode: every change is written to the book file at once ------
+
+  static String _uci(List<NormalMove> line) => line.map((m) => m.uci).join(' ');
+
+  static Future<dynamic> _call(String method, List<Object> args) async =>
+      jsonDecode(await _channel.invokeMethod<String>(method, args) ?? 'null');
+
+  /// Adds [move] after [line] to the book, or raises its weight by one.
+  static Future<void> addMove(List<NormalMove> line, NormalMove move) => _call('add_move', [_uci(line), move.uci]);
+
+  static Future<void> setWeight(List<NormalMove> line, NormalMove move, int weight) =>
+      _call('set_weight', [_uci(line), move.uci, '$weight']);
+
+  /// How many following moves would be deleted with [move].
+  static Future<int> deleteCount(List<NormalMove> line, NormalMove move) async =>
+      (await _call('delete_count', [_uci(line), move.uci]))['following'] as int;
+
+  /// Deletes [move] and every move that can no longer be reached.
+  static Future<void> deleteMove(List<NormalMove> line, NormalMove move) =>
+      _call('delete_move', [_uci(line), move.uci]);
+
+  /// The players of a PGN file with their number of games, most games first.
+  static Future<List<(String, int)>> pgnPlayers(String path) async => [
+    for (final p in await _call('pgn_players', [path]) as List) (p['name'] as String, p['games'] as int),
+  ];
+
+  /// Imports a PGN file into the open book: every game, or only those in
+  /// which one of [players] had [color] ("White", "Black" or "Both").
+  /// Returns (games imported, games in the file, moves added or updated).
+  static Future<(int, int, int)> importPgn(String path, List<String> players, String color) async {
+    final r = await _call('import_pgn', [path, jsonEncode(players), color]);
+    return (r['imported'] as int, r['games'] as int, r['moves'] as int);
+  }
+
+  /// Writes an empty book for [color] ("White" or "Black") at [path].
+  static Future<void> newBook(String path, String color) => _call('new_book', [path, color]);
+}
