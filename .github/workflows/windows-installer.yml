@@ -63,6 +63,7 @@ jobs:
         run: >
           uv run --with pyinstaller pyinstaller otb.py
           --name OTB --windowed --noconfirm --clean
+          --paths "${{ github.workspace }}/core"
           --icon "${{ github.workspace }}/packaging/otb.ico"
           --add-data "${{ github.workspace }}/otb_icon.png:."
           --add-data "${{ github.workspace }}/engines:engines"

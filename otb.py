@@ -34,7 +34,10 @@ import chess.pgn
 import chess.polyglot
 import chess.svg
 
-from otb_core import (
+# The book logic lives in core/otb_core.py, shared with the mobile app.
+# Packaged builds put otb_core.py next to otb.py instead; both work.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "core"))
+from otb_core import (  # noqa: E402
     BOOK_COLOR_PREFIXES,
     BOOK_COLORS,
     MAX_WEIGHT,
