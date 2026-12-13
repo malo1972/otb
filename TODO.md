@@ -87,3 +87,24 @@ and requires disclosing AI-generated app code (reviewer's discretion). A
 Flathub submission would have to be written and submitted by hand. Without
 Flathub, a `.flatpak` bundle on the GitHub release page remains possible.
 The sandbox code in otb.py (FLATPAK_ID) is kept.
+
+## Crash on start under Wayland (from source)
+
+Found 2026-12-13 on Ubuntu with GNOME: `uv run otb.py` aborts right at
+start, without a window and without an error message in the terminal
+(exit code 133, core dump). Run with `QT_DEBUG_PLUGINS=1` the cause shows:
+
+    GLib-GIO-ERROR: Settings schema 'org.gnome.settings-daemon.plugins.xsettings'
+    does not contain a key named 'antialiasing'
+
+The Qt shipped in the PyQt6 wheel reads a GNOME setting that newer GNOME
+versions no longer have, and GLib aborts the process. Setting
+`QT_QPA_PLATFORMTHEME` (xdgdesktopportal, empty, qt6ct) doesn't help; under
+X11 it runs: `QT_QPA_PLATFORM=xcb uv run otb.py`. The Snap is not affected
+(it has its own GNOME runtime). It hits Mac/Linux users who install with
+`uv` as the README describes.
+
+- [ ] Find out whether a newer PyQt6 wheel fixes it (`uv lock --upgrade-package pyqt6`).
+- [ ] Otherwise: fall back to X11 in otb.py when the app runs from source
+      under GNOME/Wayland (set `QT_QPA_PLATFORM=xcb` before QApplication if
+      it isn't set), or at least mention the workaround in the README.
