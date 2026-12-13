@@ -9,6 +9,7 @@ separated by spaces ("" = starting position)."""
 import json
 
 import chess
+import chess.polyglot
 
 from otb_core import MAX_WEIGHT, Book, load_book, scan_pgn_players
 
@@ -120,3 +121,41 @@ def new_book(path: str, color: str) -> str:
     replacing any file at path; open_book then opens it."""
     Book.create(path, color)
     return "{}"
+
+
+def transpositions_to(line: str) -> str:
+    """Every move order from the starting position to the position after
+    `line`, as the desktop's Transpositions window lists them:
+    {"lines": [{"uci": [...], "san": [...]}, ...], "truncated": bool}
+    (at most 500 lines)."""
+    return _move_orders(chess.polyglot.zobrist_hash(_board(line)))
+
+
+def _move_orders(key: int) -> str:
+    paths, truncated = _book.lines_to(key)
+    lines = []
+    for moves in paths:
+        board = chess.Board()
+        ucis, sans = [], []
+        for move in moves:
+            sans.append(board.san(move))
+            ucis.append(move.uci())
+            board.push(move)
+        lines.append({"uci": ucis, "san": sans})
+    return json.dumps({"lines": lines, "truncated": truncated})
+
+
+def transposition_plies(line: str) -> str:
+    """The plies of `line` after which the position is reached by more than
+    one move order of the book: {"plies": [3, 6, ...]} (1 = after the first
+    move)."""
+    if _book is None:
+        return json.dumps({"plies": []})
+    keys = _book.transposition_keys()
+    board = chess.Board()
+    plies = []
+    for ply, uci in enumerate(line.split(), start=1):
+        board.push_uci(uci)
+        if chess.polyglot.zobrist_hash(board) in keys:
+            plies.append(ply)
+    return json.dumps({"plies": plies})

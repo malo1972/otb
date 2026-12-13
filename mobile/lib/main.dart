@@ -51,6 +51,9 @@ class OtbApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFF000000),
       ),
       themeMode: ThemeMode.dark,
+      // the phone's font size setting is followed up to 130 %: the rows
+      // around the board have fixed heights, and the type is large already
+      builder: (context, child) => MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: child!),
       home: HomePage(settings: settings),
     );
   }

@@ -9,10 +9,18 @@
 //
 // Every move keeps the width of its bold form, so highlighting one doesn't
 // push its neighbours aside.
+//
+// A move after which the position is reached by several move orders of the
+// book (a transposition) is followed by the transposition mark; tapping it
+// goes there and lists the move orders.
 
 import 'package:material_ui/material_ui.dart';
 
-const _fontSize = 28.0;
+import 'book_strip.dart' show transpositionIcon, transpositionMarkSize;
+
+/// Normal size; the layout makes the line smaller on short screens.
+const notationFontSize = 28.0;
+const notationHeight = 80.0;
 
 /// Space on each side of a move: as dense as possible, still easy to tap.
 const _movePadding = 3.0;
@@ -21,13 +29,31 @@ const _movePadding = 3.0;
 const _edge = 8.0;
 
 class NotationLine extends StatefulWidget {
-  const NotationLine({super.key, required this.sans, required this.ply, required this.onTap});
+  const NotationLine({
+    super.key,
+    required this.sans,
+    required this.ply,
+    required this.onTap,
+    this.transpositionPlies = const {},
+    this.onTranspositions,
+    this.height = notationHeight,
+    this.fontSize = notationFontSize,
+  });
 
   final List<String> sans;
 
   /// Number of moves played on the board (0 = starting position).
   final int ply;
   final void Function(int ply) onTap;
+
+  /// The plies after which the position is a transposition: their moves
+  /// get the mark.
+  final Set<int> transpositionPlies;
+
+  /// Tapping the mark after the move that leads to [ply].
+  final void Function(int ply)? onTranspositions;
+  final double height;
+  final double fontSize;
 
   @override
   State<NotationLine> createState() => _NotationLineState();
@@ -105,50 +131,72 @@ class _NotationLineState extends State<NotationLine> {
             padding: EdgeInsets.only(left: i == 0 ? 0 : _movePadding),
             child: Text(
               '${i ~/ 2 + 1}.',
-              style: TextStyle(fontSize: _fontSize, color: theme.hintColor),
+              style: TextStyle(fontSize: widget.fontSize, color: theme.hintColor),
             ),
           ),
         );
       }
       final current = i + 1 == widget.ply;
-      items.add(
-        GestureDetector(
-          key: _moveKeys[i],
-          behavior: HitTestBehavior.opaque,
-          onTap: () => widget.onTap(i + 1),
-          child: Padding(
-            // a move number sits right before its move
-            padding: EdgeInsets.only(left: i.isEven ? 0 : _movePadding, right: _movePadding),
-            child: SizedBox(
-              height: 56, // a taller target for the finger
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  // invisible bold copy: the move is always as wide as when highlighted
-                  Opacity(
-                    opacity: 0,
-                    child: Text(
-                      widget.sans[i],
-                      style: const TextStyle(fontSize: _fontSize, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  Text(
+      final move = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => widget.onTap(i + 1),
+        child: Padding(
+          // a move number sits right before its move
+          padding: EdgeInsets.only(left: i.isEven ? 0 : _movePadding, right: _movePadding),
+          child: SizedBox(
+            height: widget.height.clamp(0, 56), // a taller target for the finger
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                // invisible bold copy: the move is always as wide as when highlighted
+                Opacity(
+                  opacity: 0,
+                  child: Text(
                     widget.sans[i],
-                    style: TextStyle(
-                      fontSize: _fontSize,
-                      fontWeight: current ? FontWeight.bold : FontWeight.normal,
-                      color: current ? lime : null,
-                    ),
+                    style: TextStyle(fontSize: widget.fontSize, fontWeight: FontWeight.bold),
                   ),
-                ],
-              ),
+                ),
+                Text(
+                  widget.sans[i],
+                  style: TextStyle(
+                    fontSize: widget.fontSize,
+                    fontWeight: current ? FontWeight.bold : FontWeight.normal,
+                    color: current ? lime : null,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       );
+      final onMark = widget.onTranspositions;
+      final mark = onMark != null && widget.transpositionPlies.contains(i + 1) ? () => onMark(i + 1) : null;
+      items.add(
+        // keyed together with the mark, so scrolling keeps both in view
+        Row(
+          key: _moveKeys[i],
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            move,
+            if (mark != null)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: mark,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: _movePadding),
+                  child: SizedBox(
+                    width: 48,
+                    height: 56,
+                    child: Center(child: transpositionIcon(transpositionMarkSize)),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
     }
     return SizedBox(
-      height: 80,
+      height: widget.height,
       child: widget.sans.isEmpty
           ? null // starting position: nothing to show
           : SingleChildScrollView(

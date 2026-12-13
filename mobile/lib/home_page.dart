@@ -58,7 +58,11 @@ final _buildColorScheme = ChessboardColorScheme(
   validPremoves: ChessboardColorScheme.blue.validPremoves,
 );
 
-/// "BUILD MODE" above the notation: a lighter red that reads on black.
+/// The buttons' touch areas: anthracite, a little lighter when enabled.
+const _buttonColor = Color(0xFF2B2B2B);
+const _buttonColorDisabled = Color(0xFF181818);
+
+/// "BUILD MODE" in the status line: a lighter red that reads on black.
 const _buildTextColor = Color(0xFFE06060);
 
 /// Arrow for the engine's best move: a light, see-through blue, so the thin
@@ -97,6 +101,10 @@ class _HomePageState extends State<HomePage> {
   int _ply = 0; // moves shown on the board
 
   List<BookMove> _bookMoves = [];
+  // plies of the line after which the position is reached by several move
+  // orders of the book
+  Set<int> _transpositionPlies = {};
+  bool get _hereTransposition => _transpositionPlies.contains(_ply);
   int _selected = 0; // book move in the strip's window
   int _bookRequest = 0; // answers to older requests are dropped
 
@@ -116,6 +124,10 @@ class _HomePageState extends State<HomePage> {
   // edited (long press) and PGN files imported.
   bool _buildMode = false;
 
+  /// The transposition area below the board, while it is open.
+  ({List<MoveOrder> orders, bool truncated})? _transpositions;
+  final _transpositionScroll = ScrollController();
+
   late final ChessboardController _board = ChessboardController(game: _game());
 
   @override
@@ -129,6 +141,7 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _autoplay?.cancel();
     _engine?.dispose();
+    _transpositionScroll.dispose();
     _board.dispose();
     super.dispose();
   }
@@ -228,11 +241,14 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadBookMoves() async {
     final request = ++_bookRequest;
-    final moves = _activeBook == null ? <BookMove>[] : await CoreBridge.bookMoves(_line.sublist(0, _ply));
+    final line = _line.sublist(0, _ply);
+    final moves = _activeBook == null ? <BookMove>[] : await CoreBridge.bookMoves(line);
+    final transpositions = _activeBook == null ? <int>{} : await CoreBridge.transpositionPlies(List.of(_line));
     if (request != _bookRequest || !mounted) return;
     setState(() {
       _bookMoves = moves;
       _selected = 0;
+      _transpositionPlies = transpositions;
     });
   }
 
@@ -336,6 +352,7 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       settings.activeBook = side;
       setState(() {
+        _transpositions = null;
         _activeBook = side;
         _orientation = side == BookSide.white ? Side.white : Side.black;
         _line.clear();
@@ -522,9 +539,10 @@ class _HomePageState extends State<HomePage> {
     _loadBookMoves();
   }
 
-  /// Long press on a book move (build mode): edit its weight or delete it,
-  /// as the desktop's right-click menu.
-  Future<void> _editMove(BookMove move) async {
+  /// Long press on a book move (build mode), as the desktop's right-click
+  /// menu: Edit Weight, Delete.
+  Future<void> _moveMenu(BookMove move) async {
+    if (!_buildMode) return; // view mode: nothing to edit
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -534,38 +552,219 @@ class _HomePageState extends State<HomePage> {
             ListTile(
               title: Text('${move.san} (${move.weight})', style: const TextStyle(fontWeight: FontWeight.bold)),
             ),
-            ListTile(
-              leading: const Icon(Icons.edit),
-              title: const Text('Edit Weight'),
-              onTap: () => Navigator.pop(sheet, 'weight'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('Delete'),
-              onTap: () => Navigator.pop(sheet, 'delete'),
-            ),
+            if (_buildMode) ...[
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: const Text('Edit Weight'),
+                onTap: () => Navigator.pop(sheet, 'weight'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Delete'),
+                onTap: () => Navigator.pop(sheet, 'delete'),
+              ),
+            ],
           ],
         ),
       ),
     );
     if (!mounted) return;
+    switch (action) {
+      case 'weight':
+        await _editWeight(move);
+      case 'delete':
+        await _deleteMove(move);
+    }
+  }
+
+  /// Build mode: asks for a new weight of the book move [move].
+  Future<void> _editWeight(BookMove move) async {
     final line = _line.sublist(0, _ply);
+    final weight = await _askWeight(move);
+    if (weight == null || weight == move.weight) return;
     try {
-      if (action == 'weight') {
-        final weight = await _askWeight(move);
-        if (weight == null || weight == move.weight) return;
-        await CoreBridge.setWeight(line, move.move, weight);
-      } else if (action == 'delete') {
-        final following = await CoreBridge.deleteCount(line, move.move);
-        if (!mounted || !await _confirmDelete(move, following)) return;
-        await CoreBridge.deleteMove(line, move.move);
-      } else {
-        return;
-      }
+      await CoreBridge.setWeight(line, move.move, weight);
     } catch (error) {
       _message('Could not change the book: $error');
     }
     _loadBookMoves();
+  }
+
+  /// Build mode: deletes the book move [move] with the moves that follow it,
+  /// after asking.
+  Future<void> _deleteMove(BookMove move) async {
+    final line = _line.sublist(0, _ply);
+    try {
+      final following = await CoreBridge.deleteCount(line, move.move);
+      if (!mounted || !await _confirmDelete(move, following)) return;
+      await CoreBridge.deleteMove(line, move.move);
+    } catch (error) {
+      _message('Could not change the book: $error');
+    }
+    _loadBookMoves();
+  }
+
+  /// The mark after a move in the notation line: goes to the position after
+  /// that move and lists every move order to it.
+  void _showTranspositionsAt(int ply) {
+    // the mark of the open list closes it again
+    if (_transpositions != null && ply == _ply) return _closeTranspositions();
+    if (ply != _ply) _goTo(ply);
+    _showTranspositionsHere();
+  }
+
+  /// Opens the transposition area for the position on the board: from the
+  /// mark after the current move in the notation line.
+  Future<void> _showTranspositionsHere() {
+    final line = _line.sublist(0, _ply);
+    return _openTranspositions(() => CoreBridge.transpositionsTo(line));
+  }
+
+  Future<void> _openTranspositions(Future<(List<MoveOrder>, bool)> Function() find) async {
+    try {
+      final (orders, truncated) = await find();
+      if (!mounted) return;
+      setState(() => _transpositions = (orders: orders, truncated: truncated));
+      if (_transpositionScroll.hasClients) _transpositionScroll.jumpTo(0);
+    } catch (error) {
+      _message('Could not find the transpositions: $error');
+    }
+  }
+
+  void _closeTranspositions() => setState(() => _transpositions = null);
+
+  /// The transposition area: covers everything below the board, the
+  /// buttons too, and stays open while its move orders are tried one by
+  /// one. Tapping a move order puts it on the board (step through it with
+  /// the notation line above the board); the X closes the area.
+  Widget _transpositionPanel() {
+    final view = _transpositions!;
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.colorScheme.surfaceContainer,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 72,
+            child: Row(
+              children: [
+                // a big, clearly visible close button
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: IconButton.filledTonal(
+                    icon: const Icon(Icons.close),
+                    iconSize: 34,
+                    tooltip: 'Close',
+                    style: IconButton.styleFrom(minimumSize: const Size(56, 56)),
+                    onPressed: _closeTranspositions,
+                  ),
+                ),
+                transpositionIcon(28),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '${view.orders.length}${view.truncated ? '+' : ''} move orders',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            // the scroll bar stays visible, so a longer list shows there is more
+            child: Scrollbar(
+              controller: _transpositionScroll,
+              thumbVisibility: true,
+              thickness: 6,
+              radius: const Radius.circular(3),
+              child: ListView(
+                controller: _transpositionScroll,
+                padding: EdgeInsets.zero,
+                children: [
+                  for (final order in view.orders) ...[
+                    InkWell(
+                      onTap: () => _loadLine(order.moves),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _moveOrderText(order.sans),
+                                style: const TextStyle(fontSize: 22, height: 1.35),
+                              ),
+                            ),
+                            // the move order now on the board
+                            SizedBox(
+                              width: 32,
+                              child: _isOnBoard(order.sans) ? Icon(Icons.check, color: theme.hintColor) : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
+                  if (view.truncated)
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'Showing the first ${view.orders.length} move orders.',
+                        style: TextStyle(fontSize: 18, color: theme.hintColor),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// "1.e4 e5 2.Nf3 Bc5"
+  static String _moveOrderText(List<String> sans) =>
+      [for (var i = 0; i < sans.length; i++) i.isEven ? '${i ~/ 2 + 1}.${sans[i]}' : sans[i]].join(' ');
+
+  bool _isOnBoard(List<String> sans) {
+    if (sans.length != _sans.length) return false;
+    for (var i = 0; i < sans.length; i++) {
+      if (sans[i] != _sans[i]) return false;
+    }
+    return true;
+  }
+
+  /// Puts [moves] on the board as the current line and shows its end.
+  void _loadLine(List<NormalMove> moves) {
+    final line = <NormalMove>[];
+    final sans = <String>[];
+    final positions = <Position>[Chess.initial];
+    for (final move in moves) {
+      final pos = positions.last;
+      final normalized = pos.normalizeMove(move);
+      if (!pos.isLegal(normalized)) break;
+      final (next, san) = pos.makeSan(normalized);
+      line.add(move);
+      sans.add(san);
+      positions.add(next);
+    }
+    _stopAutoplay();
+    setState(() {
+      _line
+        ..clear()
+        ..addAll(line);
+      _sans
+        ..clear()
+        ..addAll(sans);
+      _positions
+        ..clear()
+        ..addAll(positions);
+    });
+    _goTo(_line.length);
   }
 
   Future<int?> _askWeight(BookMove move) {
@@ -848,16 +1047,6 @@ class _HomePageState extends State<HomePage> {
         },
       ),
       ListTile(
-        leading: const Icon(Icons.play_arrow),
-        title: const Text('Play Current Line'),
-        subtitle: const Text('Replays the line from the start to the end'),
-        enabled: _line.isNotEmpty,
-        onTap: () {
-          _closeMenu();
-          _playLine();
-        },
-      ),
-      ListTile(
         leading: const Icon(Icons.file_upload_outlined),
         title: const Text('Import PGN'),
         subtitle: Text(_buildMode ? 'Adds the games of a PGN file to the book' : 'In build mode'),
@@ -1049,8 +1238,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// The top line, a status line: Stockfish's evaluation on the left
-  /// (engine on), the open book on the right ("W_e4.bin (White)"), both in
-  /// the same small type, the book dimmer.
+  /// (engine on), "BUILD MODE" in bold red (build mode), the open book on
+  /// the right ("W_e4.bin (White)"); all in the same small type, the book
+  /// dimmer.
   Widget _topLine() {
     final evaluation = _engineOn && _autoplay == null ? _evaluation : null;
     const size = 15.0;
@@ -1070,6 +1260,12 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
+          if (_buildMode)
+            const Text(
+              'BUILD MODE',
+              style: TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _buildTextColor, letterSpacing: 1),
+            ),
+          const SizedBox(width: 16),
           Expanded(
             child: Text(
               _activeBook == null ? '' : '${settings.bookName(_activeBook!)} (${_activeBook!.marker})',
@@ -1086,10 +1282,15 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      // Android's back gesture closes the menu first
-      canPop: !_menuOpen,
+      // Android's back gesture closes the menu or the transposition area first
+      canPop: !_menuOpen && _transpositions == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeMenu();
+        if (didPop) return;
+        if (_menuOpen) {
+          _closeMenu();
+        } else {
+          _closeTranspositions();
+        }
       },
       child: Scaffold(
         body: SafeArea(
@@ -1101,109 +1302,175 @@ class _HomePageState extends State<HomePage> {
                 _touchStoppedAutoplay = DateTime.now();
               }
             },
-            child: Column(
-              children: [
-                Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Column(
-                        children: [
-                          // top line: evaluation (engine on) | open book, small
-                          SizedBox(height: 28, child: _topLine()),
-                          // "BUILD MODE" in its own line between the book name and the
-                          // moves; the line is kept in view mode too, so the board
-                          // stays where it is
-                          SizedBox(
-                            height: 40,
-                            child: Center(
-                              child: _buildMode
-                                  ? const Text(
-                                      'BUILD MODE',
-                                      style: TextStyle(
-                                        fontSize: 30,
-                                        fontWeight: FontWeight.bold,
-                                        color: _buildTextColor,
-                                        letterSpacing: 2,
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          ),
-                          // with the lines above, about 2 cm more room above the board;
-                          // gives way on small screens
-                          const Flexible(child: SizedBox(height: 7)),
-                          NotationLine(sans: _sans, ply: _ply, onTap: _goTo),
-                          LayoutBuilder(builder: (context, constraints) => _boardWithCoordinates(constraints.maxWidth)),
-                          const SizedBox(height: 16),
-                          if (_opening)
-                            const SizedBox(height: 72, child: Center(child: CircularProgressIndicator()))
-                          else if (_activeBook == null)
-                            SizedBox(
-                              height: 72,
-                              child: Center(
-                                child: TextButton.icon(
-                                  onPressed: _openBookMenu,
-                                  icon: const Icon(Icons.folder_open),
-                                  label: const Text('Import a book'),
-                                ),
-                              ),
-                            )
-                          else
-                            BookStrip(
-                              key: ValueKey(
-                                Object.hashAll([_ply, ..._line.take(_ply).map((m) => m.uci), _bookMoves.length]),
-                              ),
-                              moves: _bookMoves,
-                              onSelected: (i) => setState(() => _selected = i),
-                              onPlay: (m) => _play(m.move),
-                              onLongPress: _buildMode ? _editMove : null,
-                            ),
-                          const Spacer(),
-                        ],
-                      ),
-                      if (_menuOpen) Positioned.fill(child: _menuPanel()),
-                    ],
-                  ),
-                ),
-                _buttons(),
-              ],
-            ),
+            child: LayoutBuilder(builder: (context, constraints) => _adaptive(constraints)),
           ),
         ),
       ),
     );
   }
 
-  /// Two rows of big buttons; menu, back and forward nearest the thumb.
+  /// On tablets and opened foldables the app keeps a phone's width, centred.
+  static const _maxContentWidth = 480.0;
+
+  /// The sizes of the screen in use, chosen by [_adaptive].
+  _Layout _layout = _Layout.normal;
+
+  /// The screen, fitted to the room there is. The board always takes the
+  /// full width: the rows around it get smaller first (compact), then the
+  /// top row of buttons goes (its functions stay at hand through the mark
+  /// in the notation line and the long press). If even that doesn't fit
+  /// (e.g. split screen), the whole screen scrolls.
+  Widget _adaptive(BoxConstraints constraints) {
+    final width = constraints.maxWidth.clamp(0.0, _maxContentWidth);
+    final board = width;
+    final layout = _Layout.all.firstWhere(
+      (l) => l.fixedHeight + board <= constraints.maxHeight,
+      orElse: () => _Layout.all.last,
+    );
+    _layout = layout;
+    final tooLow = layout.fixedHeight + board > constraints.maxHeight;
+    final content = Center(
+      child: SizedBox(
+        width: width,
+        height: tooLow ? layout.fixedHeight + board : null,
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Column(
+                    children: [
+                      // top line: evaluation (engine on) | open book, small
+                      SizedBox(height: layout.status, child: _topLine()),
+                      NotationLine(
+                        height: layout.notation,
+                        fontSize: layout.notationFont,
+                        sans: _sans,
+                        ply: _ply,
+                        onTap: _goTo,
+                        // the position on the board is a transposition: tapping the mark
+                        // after the current move lists every move order to it
+                        transpositionPlies: _autoplay == null ? _transpositionPlies : const {},
+                        onTranspositions: _showTranspositionsAt,
+                      ),
+                      _boardWithCoordinates(board),
+                      // the transposition area starts right below the board
+                      SizedBox(height: _transpositions == null ? layout.gap : 0),
+                      if (_transpositions != null)
+                        Expanded(child: _transpositionPanel())
+                      else if (_opening)
+                        SizedBox(
+                          height: layout.strip,
+                          child: const Center(child: CircularProgressIndicator()),
+                        )
+                      else if (_activeBook == null)
+                        SizedBox(
+                          height: layout.strip,
+                          child: Center(
+                            child: TextButton.icon(
+                              onPressed: _openBookMenu,
+                              icon: const Icon(Icons.folder_open),
+                              label: const Text('Import a book'),
+                            ),
+                          ),
+                        )
+                      else
+                        BookStrip(
+                          height: layout.strip,
+                          fontSize: layout.stripFont,
+                          key: ValueKey(
+                            Object.hashAll([_ply, ..._line.take(_ply).map((m) => m.uci), _bookMoves.length]),
+                          ),
+                          moves: _bookMoves,
+                          onSelected: (i) => setState(() => _selected = i),
+                          onPlay: (m) => _play(m.move),
+                          onLongPress: _moveMenu,
+                        ),
+                      if (_transpositions == null) const Spacer(),
+                    ],
+                  ),
+                  if (_menuOpen) Positioned.fill(child: _menuPanel()),
+                ],
+              ),
+            ),
+            // the transposition area covers the buttons too
+            if (_transpositions == null) _buttons(),
+          ],
+        ),
+      ),
+    );
+    return tooLow ? SingleChildScrollView(child: content) : content;
+  }
+
+  /// Three rows of big buttons in a grid of four, menu, back and forward
+  /// nearest the thumb:
+  ///   transpositions  -  edit weight  delete     (the last two in build mode)
   ///   |<  flip  engine  >|
   ///   menu  play  <  >
+  /// Each button shows its touch area as an anthracite rounded field.
   Widget _buttons() {
     final atStart = _ply == 0;
     final atEnd = _ply >= _line.length;
+    final lime = Theme.of(context).colorScheme.primary;
+    final selected = _selected < _bookMoves.length && _autoplay == null ? _bookMoves[_selected] : null;
     // every button but the menu button closes an open menu first
+    final layout = _layout;
     Widget button(Widget icon, String tooltip, VoidCallback? onPressed, {Color? color, bool keepsMenu = false}) =>
         Expanded(
-          child: SizedBox(
-            height: 64,
-            child: IconButton(
-              iconSize: 36,
-              tooltip: tooltip,
-              icon: icon,
-              color: color,
-              onPressed: onPressed == null
-                  ? null
-                  : () {
-                      if (_menuOpen && !keepsMenu) _closeMenu();
-                      onPressed();
-                    },
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: SizedBox(
+              height: layout.button - 8,
+              child: IconButton(
+                iconSize: layout.icon,
+                tooltip: tooltip,
+                icon: icon,
+                color: color,
+                style: IconButton.styleFrom(
+                  backgroundColor: _buttonColor,
+                  disabledBackgroundColor: _buttonColorDisabled,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: onPressed == null
+                    ? null
+                    : () {
+                        if (_menuOpen && !keepsMenu) _closeMenu();
+                        onPressed();
+                      },
+              ),
             ),
           ),
         );
+    // an empty place in the grid
+    final gap = Expanded(child: SizedBox(height: layout.button));
+    final transpositions = _hereTransposition && _autoplay == null;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       child: Column(
         children: [
+          if (layout.topRow)
+            Row(
+              children: [
+                // only there when the position on the board is a transposition
+                if (transpositions)
+                  button(transpositionIcon(layout.icon), 'Transpositions', _showTranspositionsHere)
+                else
+                  gap,
+                gap,
+                if (_buildMode) ...[
+                  button(const Icon(Icons.edit), 'Edit Weight', selected == null ? null : () => _editWeight(selected)),
+                  button(
+                    const Icon(Icons.delete_outline),
+                    'Delete',
+                    selected == null ? null : () => _deleteMove(selected),
+                  ),
+                ] else ...[
+                  gap,
+                  gap,
+                ],
+              ],
+            ),
           Row(
             children: [
               button(const Icon(Icons.first_page), 'Start', atStart ? null : () => _goTo(0)),
@@ -1212,7 +1479,7 @@ class _HomePageState extends State<HomePage> {
                 Glow(on: _engineOn, child: const ImageIcon(AssetImage('assets/engine.png'))),
                 _engineOn ? 'Engine off' : 'Engine on',
                 _toggleEngine,
-                color: _engineOn ? Theme.of(context).colorScheme.primary : null,
+                color: _engineOn ? lime : null,
               ),
               button(const Icon(Icons.last_page), 'End', atEnd ? null : () => _goTo(_line.length)),
             ],
@@ -1223,7 +1490,7 @@ class _HomePageState extends State<HomePage> {
                 Glow(on: _menuOpen, child: const Icon(Icons.menu)),
                 _menuOpen ? 'Close Menu' : 'Menu',
                 _toggleMenu,
-                color: _menuOpen ? Theme.of(context).colorScheme.primary : null,
+                color: _menuOpen ? lime : null,
                 keepsMenu: true,
               ),
               button(
@@ -1243,3 +1510,74 @@ class _HomePageState extends State<HomePage> {
 
 /// The pages of the menu panel.
 enum _MenuPage { main, books, settings }
+
+/// The sizes of the rows around the board, from roomy to tight. The board
+/// is always as wide as the screen; on short screens the rows give way.
+class _Layout {
+  const _Layout({
+    required this.status,
+    required this.notation,
+    required this.notationFont,
+    required this.gap,
+    required this.strip,
+    required this.stripFont,
+    required this.button,
+    required this.icon,
+    required this.topRow,
+  });
+
+  final double status; // status line
+  final double notation; // notation line above the board
+  final double notationFont;
+  final double gap; // between the board and the book strip
+  final double strip; // book strip
+  final double stripFont;
+  final double button; // a row of buttons, with its margins
+  final double icon;
+  final bool topRow; // the row with Transpositions / Edit Weight / Delete
+
+  double get fixedHeight =>
+      status + notation + gap + strip + (topRow ? 3 : 2) * button + 8; // 8: the button block's padding
+
+  /// Most phones, e.g. 20:9 ones with normal display size.
+  static const normal = _Layout(
+    status: 28,
+    notation: 80,
+    notationFont: 28,
+    gap: 16,
+    strip: 72,
+    stripFont: 28,
+    button: 64,
+    icon: 34,
+    topRow: true,
+  );
+
+  /// Shorter screens: slimmer rows, smaller type.
+  static const compact = _Layout(
+    status: 24,
+    notation: 56,
+    notationFont: 22,
+    gap: 6,
+    strip: 56,
+    stripFont: 22,
+    button: 54,
+    icon: 28,
+    topRow: true,
+  );
+
+  /// Short screens (16:9 phones, large display size): also without the top
+  /// row of buttons.
+  static const tight = _Layout(
+    status: 24,
+    notation: 56,
+    notationFont: 22,
+    gap: 6,
+    strip: 56,
+    stripFont: 22,
+    button: 54,
+    icon: 28,
+    topRow: false,
+  );
+
+  static const all = [normal, compact, tight];
+}

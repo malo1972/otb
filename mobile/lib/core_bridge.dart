@@ -26,6 +26,14 @@ class BookMove {
   final int weight;
 }
 
+/// One move order to a position: the moves from the starting position.
+class MoveOrder {
+  const MoveOrder({required this.moves, required this.sans});
+
+  final List<NormalMove> moves;
+  final List<String> sans;
+}
+
 class CoreBridge {
   static const _channel = MethodChannel('otb/core');
 
@@ -86,4 +94,26 @@ class CoreBridge {
 
   /// Writes an empty book for [color] ("White" or "Black") at [path].
   static Future<void> newBook(String path, String color) => _call('new_book', [path, color]);
+
+  /// Every move order to the position after [line], at most 500; the flag
+  /// tells whether there were more.
+  static Future<(List<MoveOrder>, bool)> transpositionsTo(List<NormalMove> line) async =>
+      _moveOrders(await _call('transpositions_to', [_uci(line)]));
+
+  static (List<MoveOrder>, bool) _moveOrders(dynamic r) => (
+    [
+      for (final l in r['lines'] as List)
+        MoveOrder(
+          moves: [for (final u in l['uci'] as List) NormalMove.fromUci(u as String)],
+          sans: [for (final san in l['san'] as List) san as String],
+        ),
+    ],
+    r['truncated'] as bool,
+  );
+
+  /// The plies of [line] after which the position is reached by more than
+  /// one move order of the book (1 = after the first move).
+  static Future<Set<int>> transpositionPlies(List<NormalMove> line) async => {
+    for (final p in (await _call('transposition_plies', [_uci(line)]))['plies'] as List) p as int,
+  };
 }
