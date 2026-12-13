@@ -27,8 +27,8 @@ CAUTION: all attached branches to follow behind that node will also be deleted.
 **<ins>Move-Weight</ins>**:
 Is incremented with each import or entry in build-mode. Right-click also lets you edit a move's weight. It represents the players priority and the move-list is sorted by this value.   
 
-**<ins>Transpositions</ins>** are chess positions, that can be reached by different move orders. Moves that lead to transpositions are marked in red in the move-list.  
-Right-click transpositions to see all move orders leading there.\
+**<ins>Transpositions</ins>** are chess positions, that can be reached by different move orders. A move that leads to a transposition gets a red merge mark in the score sheet.  
+Right-click that move and choose *Transpositions* to see all move orders leading there.\
 Left-click a transposed line or use the cursor up/down keys to load it to the editor, right-click to copy it as PGN.
 
 **<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it.

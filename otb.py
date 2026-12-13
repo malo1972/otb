@@ -169,9 +169,9 @@ HOVER_ROW_COLOR = QColor(0x88, 0x88, 0x88, 90)  # same mid-grey as button hover
                                         # (#888888); translucent because the delegate
                                         # paints this over the already-drawn move text,
                                         # not behind it like a button's own background
-TRANSPOSITION_ROW_COLOR = QColor(255, 0, 0, 55)  # translucent red overlay for moves
-                                                  # whose resulting position is also
-                                                  # reachable via a different move order
+TRANSPOSITION_COLOR = QColor("#e05555")  # the merge mark after a move in the score sheet
+                                         # whose position is also reached by another move
+                                         # order of the book (same red as in the Android app)
 # Where the selected piece can go, marked as on Lichess: a small dot on an
 # empty square, more faintly shaded corners (a circle cut out of the square) on a capture.
 TARGET_MARK_COLOR = QColor(20, 85, 30, 128)  # Lichess' translucent green, as the selected square
@@ -1417,8 +1417,36 @@ def _draw_item_text(painter, opt: QStyleOptionViewItem, index, indent: int, text
     painter.restore()
 
 
+def _draw_transposition_mark(painter, x: float, center_y: float, size: float):
+    """The transposition mark: two lines merging into one arrow pointing
+    right (two move orders, one position), size px wide and high, starting
+    at x."""
+    half = size / 2
+    merge_x = x + size * 0.45
+    tip_x = x + size
+    head = size * 0.28
+    path = QPainterPath()
+    path.moveTo(x, center_y - half * 0.8)
+    path.lineTo(merge_x, center_y)
+    path.moveTo(x, center_y + half * 0.8)
+    path.lineTo(merge_x, center_y)
+    path.lineTo(tip_x, center_y)
+    path.moveTo(tip_x - head, center_y - head)
+    path.lineTo(tip_x, center_y)
+    path.lineTo(tip_x - head, center_y + head)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(TRANSPOSITION_COLOR, max(1.5, size / 8))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(path)
+    painter.restore()
+
+
 class MoveItemDelegate(QStyledItemDelegate):
-    """Paints the transposition and hover backgrounds, the row separator and
+    """Paints the hover background, the row separator and
     the text by hand. The text starts at list_widget.text_indent_fn() px,
     so it can line up with the score sheet's moves.
     Deliberately not done via QSS (QListWidget::item { ... }) -- applying
@@ -1426,8 +1454,6 @@ class MoveItemDelegate(QStyledItemDelegate):
     that sub-control, which silently stops respecting a background set via
     item.setBackground()/Qt::BackgroundRole. Painting both ourselves avoids
     that conflict entirely."""
-
-    TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
 
     def __init__(self, list_widget: "HoverListWidget"):
         super().__init__(list_widget)
@@ -1444,8 +1470,6 @@ class MoveItemDelegate(QStyledItemDelegate):
         self.initStyleOption(opt, index)
         text = opt.text
         _draw_item_background(painter, opt)  # text comes last
-        if index.data(self.TRANSPOSITION_ROLE):
-            painter.fillRect(option.rect, TRANSPOSITION_ROW_COLOR)
         if item is not None and item is self.list_widget.hovered_item:
             painter.fillRect(option.rect, HOVER_ROW_COLOR)  # translucent: blends on top
         # same color as the score sheet's grid, light/dark aware
@@ -1712,7 +1736,13 @@ class TranspositionsDialog(QDialog):
         parent=None,
         current: list[chess.Move] | None = None,
     ):
-        super().__init__(parent)
+        # No parent window but application-modal: the main window stays
+        # blocked while the dialog is open, yet GNOME doesn't attach it to the
+        # main window (attach-modal-dialogs), so it can be moved on its own --
+        # e.g. off the board to watch the loaded lines.
+        super().__init__(None)
+        self._centered_on = parent
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
         # No window title: the window manager decides its alignment (GNOME
         # centers it), so a left-aligned heading is shown inside instead.
         self.setWindowTitle(" ")  # " " not "": Qt replaces an empty title with the app name (otb.py)
@@ -1759,7 +1789,7 @@ class TranspositionsDialog(QDialog):
         heading_font.setPointSizeF(heading_font.pointSizeF() * 1.4)
         heading.setFont(heading_font)
         layout.addWidget(heading)
-        caption = f"{len(lines)} move orders lead to the subsequent position"
+        caption = f"{len(lines)} move orders lead to this position"
         if truncated:
             caption += f" (only the first {len(lines)} shown)"
         layout.addWidget(QLabel(
@@ -1785,6 +1815,15 @@ class TranspositionsDialog(QDialog):
         max_width = int(screen.width() * 0.9) if screen else content_width
         max_height = int(screen.height() * 0.7) if screen else content_height
         self.resize(max(560, min(content_width, max_width)), max(300, min(content_height, max_height)))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # without a parent the window manager may place it anywhere: start
+        # centered on the main window (Wayland ignores this and decides itself)
+        if self._centered_on is not None:
+            frame = self.frameGeometry()
+            frame.moveCenter(self._centered_on.frameGeometry().center())
+            self.move(frame.topLeft())
 
     def _set_hovered_row(self, row: int | None):
         if row != self.list_widget.hovered_row:
@@ -2114,7 +2153,14 @@ class LineMoveDelegate(QStyledItemDelegate):
         if getattr(opt.widget, "hovered_cell", None) == (index.row(), index.column()):
             painter.fillRect(option.rect, HOVER_ROW_COLOR)  # same grey as the book list's hover
 
-        _draw_item_text(painter, opt, index, self.indent(opt.rect.width(), opt.fontMetrics), text)
+        indent = self.indent(opt.rect.width(), opt.fontMetrics)
+        _draw_item_text(painter, opt, index, indent, text)
+        if index.data(LineTable.TRANSPOSITION_ROLE):
+            metrics = opt.fontMetrics
+            size = metrics.height() * 0.75
+            x = opt.rect.left() + indent + metrics.horizontalAdvance(text) + metrics.horizontalAdvance(" ")
+            x = min(x, opt.rect.right() - size - 3)  # a long move in a narrow column: stay in the cell
+            _draw_transposition_mark(painter, x, opt.rect.center().y() + 0.5, size)
         painter.save()
         painter.setPen(_separator_color(opt.widget, option))
         painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
@@ -2148,10 +2194,12 @@ class LineTable(QTableWidget):
     """The current line as a two-column score sheet (White | Black, move
     numbers as row headers). The move leading to the current position is
     selected, moves after it are greyed out; clicking a move emits the ply
-    to jump to."""
+    to jump to. A move whose position is a transposition (reached by more
+    than one move order of the book) gets the transposition mark."""
 
     plyClicked = pyqtSignal(int)
     AHEAD_COLOR = QColor("#888888")
+    TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
 
     def __init__(self):
         super().__init__(0, 2)
@@ -2174,7 +2222,9 @@ class LineTable(QTableWidget):
         # which also restyles (and shrinks) the row-number header.
         self.setShowGrid(False)
 
-    def set_line(self, sans: list[str], current_ply: int):
+    def set_line(self, sans: list[str], current_ply: int, transposition_plies: set[int] = frozenset()):
+        """transposition_plies: the plies (1 = after the first move) whose
+        position is a transposition."""
         self.blockSignals(True)
         self.hovered_cell = None  # rows are rebuilt; the next mouse move re-detects it
         self.clearSelection()
@@ -2184,6 +2234,9 @@ class LineTable(QTableWidget):
             item = QTableWidgetItem(san)  # alignment: see LineMoveDelegate
             if i >= current_ply:
                 item.setForeground(QBrush(self.AHEAD_COLOR))
+            if i + 1 in transposition_plies:
+                item.setData(self.TRANSPOSITION_ROLE, True)
+                item.setToolTip("Transposition: right-click to see every move order")
             self.setItem(i // 2, i % 2, item)
         self.setVerticalHeaderLabels([str(n) for n in range(1, self.rowCount() + 1)])
         if current_ply > 0:
@@ -2555,8 +2608,9 @@ class MainWindow(QMainWindow):
             "<p>Play moves on the board, or click a move in the list.</p>"
             "<p>Right-click a move (build mode) to edit its weight or delete it "
             "together with all following moves.</p>"
-            "<p><b>Move List:</b> <span style='color:#c00000'>Red</span> moves lead to a transposition. "
-            "Right-click and select <i>Transpositions</i> to see every move order as PGN.</p>"
+            "<p><b>Transpositions:</b> a <span style='color:#e05555'>red merge mark</span> after a move "
+            "in the score sheet: the position is also reached by another move order. "
+            "Right-click the move and select <i>Transpositions</i> to see every move order as PGN.</p>"
             "<p>Turn on the engine switch for a blue best-move arrow and the "
             "evaluation in the status bar.</p>"
             "<p><i>File > Import PGN</i> adds whole games (build mode).</p>"
@@ -2942,11 +2996,15 @@ class MainWindow(QMainWindow):
         move = decode_move(self.board, entry)
         self.board_widget.set_hover_arrow((move.from_square, move.to_square) if move is not None else None)
 
-    def _show_transpositions(self, entry: BookEntry):
-        move_lists, truncated = self.book.lines_to(entry.resulting_key)
+    def _show_transpositions(self, ply: int):
+        """The Transpositions dialog for the position after move `ply` of
+        the current line."""
+        current = self.game_moves[:ply]
+        board = chess.Board()
+        for move in current:
+            board.push(move)
+        move_lists, truncated = self.book.lines_to(chess.polyglot.zobrist_hash(board))
         lines = sorted(((chess.Board().variation_san(moves), moves) for moves in move_lists), key=lambda line: line[0])
-        move = decode_move(self.board, entry)
-        current = self.game_moves[: self.ply] + [move] if move is not None else None
         TranspositionsDialog(lines, truncated, self._load_line, self, current).exec()
 
     def _on_line_context_menu(self, pos):
@@ -2956,12 +3014,21 @@ class MainWindow(QMainWindow):
         ply = index.row() * 2 + index.column() + 1
         moves = self.game_moves[:ply]
         menu = QMenu(self)
+        transpositions_action = None
+        if self.line_table.item(index.row(), index.column()).data(LineTable.TRANSPOSITION_ROLE):
+            transpositions_action = menu.addAction("Transpositions")
+            menu.setDefaultAction(transpositions_action)  # bold: what the mark is about
+            menu.addSeparator()
         play_action = menu.addAction("Autoplay from here")
         menu.addSeparator()
         copy_fen_action = menu.addAction("Copy FEN")
         copy_pgn_action = menu.addAction("Copy PGN")
         chosen = menu.exec(self.line_table.viewport().mapToGlobal(pos))
-        if chosen == play_action:
+        if chosen is None:
+            return
+        if chosen == transpositions_action:
+            self._show_transpositions(ply)
+        elif chosen == play_action:
             self._start_autoplay(ply)
         elif chosen == copy_fen_action:
             board = chess.Board()
@@ -3025,9 +3092,7 @@ class MainWindow(QMainWindow):
             return
         entry: BookEntry = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
-        show_transpositions_action = edit_weight_action = delete_action = None
-        if item.data(MoveItemDelegate.TRANSPOSITION_ROLE):
-            show_transpositions_action = menu.addAction("Transpositions")
+        edit_weight_action = delete_action = None
         if self.mode == "BUILD":  # View mode: read-only, no editing actions
             edit_weight_action = menu.addAction("Edit weight")
             delete_action = menu.addAction("Delete")
@@ -3036,9 +3101,7 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(self.move_list.mapToGlobal(pos))
         if chosen is None:
             return
-        if chosen == show_transpositions_action:
-            self._show_transpositions(entry)
-        elif chosen == edit_weight_action:
+        if chosen == edit_weight_action:
             self._edit_weight(entry)
         elif chosen == delete_action:
             self._delete_move(entry)
@@ -3101,21 +3164,23 @@ class MainWindow(QMainWindow):
         self.move_list.reset_hover()
         for entry, move in self.book.moves_at(self.board):
             label = f"{self.board.san(move)} ({entry.weight})"
-            is_transposition = self.book.leads_to_transposition(entry)
 
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setData(MoveItemDelegate.TRANSPOSITION_ROLE, is_transposition)
             item.setForeground(QBrush(_icon_color()))
             self.move_list.addItem(item)
 
     def _update_line_table(self):
         board = chess.Board()
         sans = []
-        for move in self.game_moves:
+        transposition_keys = self.book.transposition_keys()
+        transposition_plies = set()
+        for ply, move in enumerate(self.game_moves, start=1):
             sans.append(board.san(move))
             board.push(move)
-        self.line_table.set_line(sans, self.ply)
+            if chess.polyglot.zobrist_hash(board) in transposition_keys:
+                transposition_plies.add(ply)
+        self.line_table.set_line(sans, self.ply, transposition_plies)
 
     def _update_status(self):
         board = self.board

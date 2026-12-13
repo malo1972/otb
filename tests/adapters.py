@@ -81,11 +81,20 @@ class AppBook(CoreBook):
 
     def moves_at(self, board: chess.Board):
         self._go_to(board)
-        out = []
+        moves = []
         for i in range(self.w.move_list.count()):
-            item = self.w.move_list.item(i)
-            san, weight = re.fullmatch(r"(\S+) \((\d+)\)", item.text()).groups()
-            out.append((san, int(weight), bool(item.data(otb.MoveItemDelegate.TRANSPOSITION_ROLE))))
+            san, weight = re.fullmatch(r"(\S+) \((\d+)\)", self.w.move_list.item(i).text()).groups()
+            moves.append((san, int(weight)))
+        # a transposition is marked in the score sheet, after the move is played
+        out = []
+        for san, weight in moves:
+            after = board.copy()
+            after.push_san(san)
+            self._go_to(after)
+            row, col = divmod(len(after.move_stack) - 1, 2)
+            marked = self.w.line_table.item(row, col).data(otb.LineTable.TRANSPOSITION_ROLE)
+            out.append((san, weight, bool(marked)))
+        self._go_to(board)
         return out
 
     def path_to(self, board: chess.Board):
