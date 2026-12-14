@@ -1,38 +1,39 @@
 // Copyright (C) 2026 [www.gambitgear.ch] -- GPL-3.0-or-later, see LICENSE.txt
 //
 // The arrows on the board, drawn over chessground's board instead of as its
-// shapes: chessground caps an arrow's width at its default, and the engine's
-// arrow is wider than that. The arrows are painted in list order, so a thin
-// book arrow can lie on top of the engine's arrow. Geometry as chessground's
-// own arrows (chessground: widgets/shape.dart).
+// shapes, in the look of the arrows on lichess.org (chessground, the
+// TypeScript one: draw.ts / svg.ts): a line with a round start, a head four
+// line widths wide, see-through as a whole. The arrows are painted in list
+// order, so the book's green arrow can lie on top of the engine's blue one.
 
 import 'dart:math' as math;
 
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/widgets.dart';
 
-class BoardArrow {
-  const BoardArrow({
-    required this.color,
-    required this.move,
-    required this.width,
-    this.headLength = 1.0,
-    this.overshoot = 0.0,
-  });
+/// Lichess's green brush (#15781B) at the board's shape opacity (0.6).
+const lichessGreen = BoardArrowStyle(color: Color(0xFF15781B), opacity: 0.6, width: 10 / 64);
 
+/// Lichess's pale blue brush (#003088, 0.4) at the shape opacity (0.6).
+const lichessPaleBlue = BoardArrowStyle(color: Color(0xFF003088), opacity: 0.24, width: 15 / 64);
+
+class BoardArrowStyle {
+  const BoardArrowStyle({required this.color, required this.opacity, required this.width});
+
+  /// Opaque; [opacity] applies to the whole arrow, so the line under the
+  /// head does not show through.
   final Color color;
-  final NormalMove move;
+  final double opacity;
 
-  /// Line width as a fraction of a square; chessground's arrows are 0.25.
+  /// Line width as a fraction of a square.
   final double width;
+}
 
-  /// Length of the head compared with chessground's (1.0); its width stays,
-  /// so a longer head is also more pointed.
-  final double headLength;
+class BoardArrow {
+  const BoardArrow({required this.style, required this.move});
 
-  /// How far the tip reaches past the target square's centre, as a fraction
-  /// of a square.
-  final double overshoot;
+  final BoardArrowStyle style;
+  final NormalMove move;
 }
 
 /// Paints [arrows] over a board of [size] seen from [orientation]; touches
@@ -49,6 +50,10 @@ class BoardArrows extends StatelessWidget {
     child: CustomPaint(size: Size.square(size), painter: _ArrowsPainter(arrows, orientation)),
   );
 }
+
+/// The line ends this far (in squares) before the target square's centre;
+/// the head reaches on from there (chessground: arrowMargin).
+const _margin = 10 / 64;
 
 class _ArrowsPainter extends CustomPainter {
   _ArrowsPainter(this.arrows, this.orientation);
@@ -69,37 +74,38 @@ class _ArrowsPainter extends CustomPainter {
 
     for (final arrow in arrows) {
       if (arrow.move.from == arrow.move.to) continue;
-      final lineWidth = arrow.width * square;
-      final paint = Paint()
-        ..color = arrow.color
-        ..strokeWidth = lineWidth
-        ..style = PaintingStyle.stroke;
-      final start = center(arrow.move.from);
+      final style = arrow.style;
+      final lineWidth = style.width * square;
+      final from = center(arrow.move.from);
       final target = center(arrow.move.to);
-      final angle = math.atan2(target.dy - start.dy, target.dx - start.dx);
-      final direction = Offset(math.cos(angle), math.sin(angle));
-      final to = target + direction * (arrow.overshoot * square);
-      final from = start + Offset(math.cos(angle), math.sin(angle)) * (square / 3);
-      // the head grows with the line, as in chessground (side 0.48 for a
-      // 0.25 line, at 36 degrees); headLength stretches it along the arrow
-      const baseAngle = math.pi / 5;
-      final baseSide = lineWidth * 1.92;
-      final halfWidth = baseSide * math.sin(baseAngle);
-      final headHeight = baseSide * math.cos(baseAngle) * arrow.headLength;
-      final headAngle = math.atan2(halfWidth, headHeight);
-      final head = math.sqrt(halfWidth * halfWidth + headHeight * headHeight);
-      canvas.drawLine(from, to - Offset(math.cos(angle), math.sin(angle)) * headHeight, paint);
-      final path = Path()
-        ..moveTo(to.dx - head * math.cos(angle - headAngle), to.dy - head * math.sin(angle - headAngle))
-        ..lineTo(to.dx, to.dy)
-        ..lineTo(to.dx - head * math.cos(angle + headAngle), to.dy - head * math.sin(angle + headAngle))
+      final angle = math.atan2(target.dy - from.dy, target.dx - from.dx);
+      final along = Offset(math.cos(angle), math.sin(angle));
+      final across = Offset(-along.dy, along.dx);
+      final end = target - along * (_margin * square);
+
+      // the head as chessground's marker "M0,0 V4 L3,2 Z" in line widths,
+      // anchored at (2.05, 2.01) on the line's end
+      final base = end - along * (2.05 * lineWidth);
+      final tip = end + along * (0.95 * lineWidth);
+      final head = Path()
+        ..moveTo((base + across * (2 * lineWidth)).dx, (base + across * (2 * lineWidth)).dy)
+        ..lineTo(tip.dx, tip.dy)
+        ..lineTo((base - across * (2 * lineWidth)).dx, (base - across * (2 * lineWidth)).dy)
         ..close();
-      canvas.drawPath(
-        path,
-        paint
-          ..strokeWidth = 0
-          ..style = PaintingStyle.fill,
+
+      // one layer per arrow: line and head see-through together
+      canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, style.opacity));
+      final paint = Paint()..color = style.color;
+      canvas.drawLine(
+        from,
+        end,
+        Paint()
+          ..color = style.color
+          ..strokeWidth = lineWidth
+          ..strokeCap = StrokeCap.round,
       );
+      canvas.drawPath(head, paint);
+      canvas.restore();
     }
   }
 
@@ -109,13 +115,7 @@ class _ArrowsPainter extends CustomPainter {
   static bool _same(List<BoardArrow> a, List<BoardArrow> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].color != b[i].color ||
-          a[i].move != b[i].move ||
-          a[i].width != b[i].width ||
-          a[i].headLength != b[i].headLength ||
-          a[i].overshoot != b[i].overshoot) {
-        return false;
-      }
+      if (a[i].style != b[i].style || a[i].move != b[i].move) return false;
     }
     return true;
   }

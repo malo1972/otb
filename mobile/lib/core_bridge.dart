@@ -18,12 +18,15 @@ class BookInfo {
 }
 
 class BookMove {
-  const BookMove({required this.move, required this.san, required this.weight});
+  const BookMove({required this.move, required this.san, required this.weight, this.mastery = 0});
 
   /// Castling as the king's own move (e1g1), as the board draws arrows.
   final NormalMove move;
   final String san;
   final int weight;
+
+  /// How reliably the user knows this move, 0-10 (train mode).
+  final int mastery;
 }
 
 /// One move order to a position: the moves from the starting position.
@@ -54,8 +57,54 @@ class CoreBridge {
     final json = jsonDecode(await _channel.invokeMethod<String>('book_moves', [uci]) ?? '[]') as List;
     return [
       for (final m in json)
-        BookMove(move: NormalMove.fromUci(m['uci'] as String), san: m['san'] as String, weight: m['weight'] as int),
+        BookMove(
+          move: NormalMove.fromUci(m['uci'] as String),
+          san: m['san'] as String,
+          weight: m['weight'] as int,
+          mastery: m['mastery'] as int? ?? 0,
+        ),
     ];
+  }
+
+  // --- train mode: the rules are in otb_core.TrainingSession ----------
+
+  /// Erases all training progress of the open book (every mastery to 0);
+  /// the number of moves that had any.
+  static Future<int> resetMastery() async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('reset_mastery') ?? '{}');
+    return json['moves'] as int? ?? 0;
+  }
+
+  /// Starts training in the position after [line]; the user plays
+  /// [userColor] ("White" or "Black").
+  static Future<void> trainStart(List<NormalMove> line, String userColor) async {
+    await _channel.invokeMethod<String>('train_start', [line.map((m) => m.uci).join(' '), userColor]);
+  }
+
+  /// The next step of the line: the other side's move (already played in
+  /// the session), the user's turn, or the end of the line.
+  static Future<TrainStep> trainNext() async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('train_next') ?? '{}');
+    if (json['complete'] == true) return const TrainStep.complete();
+    final opponent = json['opponent'] as String?;
+    return opponent != null ? TrainStep.opponent(NormalMove.fromUci(opponent)) : const TrainStep.user();
+  }
+
+  /// The user's move: right (a book move) or wrong.
+  static Future<bool> trainAnswer(NormalMove move) async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('train_answer', [move.uci]) ?? '{}');
+    return json['right'] == true;
+  }
+
+  /// The user's book moves for the hint (costs mastery once per move).
+  static Future<List<NormalMove>> trainHint() async {
+    final json = jsonDecode(await _channel.invokeMethod<String>('train_hint') ?? '{}');
+    return [for (final m in json['moves'] as List? ?? []) NormalMove.fromUci(m as String)];
+  }
+
+  /// Back to where the training started, for the next line.
+  static Future<void> trainRestart() async {
+    await _channel.invokeMethod<String>('train_restart');
   }
 
   // --- build mode: every change is written to the book file at once ------
@@ -116,4 +165,17 @@ class CoreBridge {
   static Future<Set<int>> transpositionPlies(List<NormalMove> line) async => {
     for (final p in (await _call('transposition_plies', [_uci(line)]))['plies'] as List) p as int,
   };
+}
+
+/// A step of a training line (CoreBridge.trainNext).
+class TrainStep {
+  const TrainStep.complete() : complete = true, opponent = null;
+  const TrainStep.user() : complete = false, opponent = null;
+  const TrainStep.opponent(NormalMove this.opponent) : complete = false;
+
+  /// No book move left: the line is done.
+  final bool complete;
+
+  /// The other side's move; null on the user's turn or at the end.
+  final NormalMove? opponent;
 }

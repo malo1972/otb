@@ -22,33 +22,20 @@ import 'glow.dart';
 import 'notation_line.dart';
 import 'settings.dart';
 
-/// Arrow for the book move in the strip's window: Gambit Gear lime, like
-/// the other highlights; a thin line, drawn on top of the engine's arrow.
-const _bookArrowColor = Color(0xCCD1FE17);
-const _bookArrowWidth = 0.1; // of a square
+/// Arrows as on lichess.org: green for the book move in the strip's window
+/// (drawn on top), pale blue for the engine's best move.
+const _bookArrow = lichessGreen;
+const _engineArrow = lichessPaleBlue;
 
-/// The engine's arrow is wider than chessground's (0.25 of a square).
-const _engineArrowWidth = 0.34;
-
-/// The engine's arrow reaches past the target square's centre (same head
-/// shape as chessground's), so a book arrow for the same move ends inside it.
-const _engineOvershoot = 0.22; // of a square
-
-/// Build mode: the board turns red, as on the desktop (otb.py: BOARD_COLORS).
-const _buildLight = Color(0xFFF2A4A4);
-const _buildDark = Color(0xFFA04040);
-final _buildColorScheme = ChessboardColorScheme(
-  lightSquare: _buildLight,
-  darkSquare: _buildDark,
-  background: const SolidColorChessboardBackground(lightSquare: _buildLight, darkSquare: _buildDark),
-  whiteCoordBackground: const SolidColorChessboardBackground(
-    lightSquare: _buildLight,
-    darkSquare: _buildDark,
-    coordinates: true,
-  ),
-  blackCoordBackground: const SolidColorChessboardBackground(
-    lightSquare: _buildLight,
-    darkSquare: _buildDark,
+/// A board in two plain colours, with the blue board's highlights.
+ChessboardColorScheme _plainScheme(Color light, Color dark) => ChessboardColorScheme(
+  lightSquare: light,
+  darkSquare: dark,
+  background: SolidColorChessboardBackground(lightSquare: light, darkSquare: dark),
+  whiteCoordBackground: SolidColorChessboardBackground(lightSquare: light, darkSquare: dark, coordinates: true),
+  blackCoordBackground: SolidColorChessboardBackground(
+    lightSquare: light,
+    darkSquare: dark,
     coordinates: true,
     orientation: Side.black,
   ),
@@ -58,16 +45,25 @@ final _buildColorScheme = ChessboardColorScheme(
   validPremoves: ChessboardColorScheme.blue.validPremoves,
 );
 
+/// Build mode: the board turns red, as on the desktop (otb.py: BOARD_COLORS).
+final _buildColorScheme = _plainScheme(const Color(0xFFF6C4C4), const Color(0xFFC86A6A));
+
+/// Train mode: the board turns a soft grey-green.
+final _trainColorScheme = _plainScheme(const Color(0xFFDEE4DE), const Color(0xFF8FA48C));
+
 /// The buttons' touch areas: anthracite, a little lighter when enabled.
 const _buttonColor = Color(0xFF2B2B2B);
 const _buttonColorDisabled = Color(0xFF181818);
 
-/// "BUILD MODE" in the status line: a lighter red that reads on black.
+/// The mode in the status line, in the colour of its board, a little
+/// lighter so it reads on black: blue-grey (view), red (build), green (train).
+const _viewTextColor = Color(0xFF8DA7B1);
 const _buildTextColor = Color(0xFFE06060);
+const _trainTextColor = Color(0xFF8CC060);
 
-/// Arrow for the engine's best move: a light, see-through blue, so the thin
-/// lime book arrow on top of it stays clear.
-const _engineArrowColor = Color(0x664A90E2);
+/// Train mode: a right move gets a green check mark, a wrong one a red cross.
+const _rightColor = Color(0xFF5CC05C);
+const _wrongColor = Color(0xFFE05555);
 
 /// A plain white or black disc for the White and the Black book, the same
 /// in dark and light mode; the grey rim keeps it visible on any background.
@@ -104,7 +100,6 @@ class _HomePageState extends State<HomePage> {
   // plies of the line after which the position is reached by several move
   // orders of the book
   Set<int> _transpositionPlies = {};
-  bool get _hereTransposition => _transpositionPlies.contains(_ply);
   int _selected = 0; // book move in the strip's window
   int _bookRequest = 0; // answers to older requests are dropped
 
@@ -121,8 +116,11 @@ class _HomePageState extends State<HomePage> {
 
   // View mode: explore the book, nothing is saved. Build mode (red board):
   // every move played is saved to the book at once, and book moves can be
-  // edited (long press) and PGN files imported.
-  bool _buildMode = false;
+  // edited (long press) and PGN files imported. Train mode (green board):
+  // the book moves are hidden, the user plays them from memory.
+  _Mode _mode = _Mode.view;
+  bool get _buildMode => _mode == _Mode.build;
+  bool get _trainMode => _mode == _Mode.train;
 
   /// The transposition area below the board, while it is open.
   ({List<MoveOrder> orders, bool truncated})? _transpositions;
@@ -212,6 +210,10 @@ class _HomePageState extends State<HomePage> {
   /// Build mode: the move is added to the book (or its weight raised by one),
   /// also when it is a book move or the line's next move, as on the desktop.
   void _play(NormalMove move) {
+    if (_trainMode) {
+      _trainMove(move);
+      return;
+    }
     final pos = _position;
     final normalized = pos.normalizeMove(move);
     if (!pos.isLegal(normalized)) return;
@@ -222,6 +224,15 @@ class _HomePageState extends State<HomePage> {
         _message('Could not save the move: $error');
       });
     }
+    _append(move);
+  }
+
+  /// Makes a legal move from the current position the next move of the line:
+  /// if it already is, the rest of the line is kept, otherwise the line
+  /// continues with it.
+  void _append(NormalMove move) {
+    final pos = _position;
+    final normalized = pos.normalizeMove(move);
     if (_ply < _line.length && pos.normalizeMove(_line[_ply]) == normalized) {
       _goTo(_ply + 1);
       return;
@@ -360,6 +371,7 @@ class _HomePageState extends State<HomePage> {
         _positions.removeRange(1, _positions.length);
       });
       _goTo(0);
+      if (_trainMode) _startTraining();
     } catch (error) {
       _message('Could not open ${settings.bookName(side)}: $error');
     } finally {
@@ -443,7 +455,7 @@ class _HomePageState extends State<HomePage> {
       await CoreBridge.newBook(path, side.marker);
       settings.setBook(side, path, name);
       await _activate(side);
-      if (mounted && _activeBook == side) _setBuildMode(true);
+      if (mounted && _activeBook == side) _setMode(_Mode.build);
     } catch (error) {
       _message('Could not create the book: $error');
     }
@@ -500,6 +512,36 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// Reset Training Progress: after asking, every move's mastery in the open
+  /// book goes back to 0.
+  Future<void> _resetMastery() async {
+    final side = _activeBook;
+    if (side == null) return;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        icon: const Icon(Icons.warning_amber),
+        title: const Text('Reset Training Progress'),
+        content: Text(
+          'This erases all training progress of ${settings.bookName(side)}: '
+          'the mastery of every move goes back to 0.\n\nAre you sure?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('No')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Yes')),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    try {
+      await CoreBridge.resetMastery();
+      _loadBookMoves(); // the bars under the book moves
+      _message('Training progress reset');
+    } catch (error) {
+      _message('Could not reset the training progress: $error');
+    }
+  }
+
   /// Share: Android's share menu (WhatsApp, email, Drive, Quick Share ...).
   /// The app's own copy of the book is sent, with every build-mode change.
   Future<void> _shareBook() async {
@@ -532,11 +574,202 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  // --- build mode ------------------------------------------------------
+  // --- modes -----------------------------------------------------------
 
-  void _setBuildMode(bool on) {
-    setState(() => _buildMode = on);
+  void _setMode(_Mode mode) {
+    if (mode == _mode) return;
+    final wasTraining = _trainMode;
+    setState(() => _mode = mode);
+    if (mode == _Mode.train) {
+      _startTraining();
+      return;
+    }
+    if (wasTraining) _stopTraining();
     _loadBookMoves();
+  }
+
+  // --- train mode ------------------------------------------------------
+  //
+  // The rules (whose turn, right or wrong, mastery, end of a line) are in the
+  // core, otb_core.TrainingSession; here they are shown and timed.
+
+  /// Training starts where the board is when train mode is chosen, or at the
+  /// move tapped in the notation line; after a complete line it starts
+  /// again from there.
+  int _trainStart = 0;
+
+  bool _yourTurn = false; // waiting for the user's move
+  bool _checking = false; // the user's move is being checked by the core
+  List<NormalMove> _hintMoves = []; // the user's book moves, once the hint was asked
+
+  _Feedback? _feedback;
+  int _feedbackCount = 0; // a newer feedback is not cleared by an older one's timer
+  bool _hint = false; // arrows for the user's book moves
+  int _trainRun = 0; // steps of an older run (mode left, book switched) are dropped
+
+  /// The user plays the side of the open book, the app the other side.
+  Side get _userSide => _activeBook == BookSide.black ? Side.black : Side.white;
+
+  /// Starts training in the position on the board; the core starts a
+  /// session there. The moves after it stay in the line (hidden in the
+  /// notation line), so the move buttons can still go forward to them.
+  Future<void> _startTraining() async {
+    final run = ++_trainRun;
+    _stopAutoplay();
+    if (_engineOn) _toggleEngine(); // no engine while training
+    setState(() {
+      _transpositions = null;
+      _trainStart = _ply;
+      _yourTurn = false;
+      _hintMoves = [];
+      _feedback = null;
+      _hint = false;
+    });
+    _board.updatePosition(_game());
+    await CoreBridge.trainStart(_line.sublist(0, _ply), _activeBook!.marker);
+    if (run == _trainRun && mounted) _trainStep(run);
+  }
+
+  /// Train mode: tapping a move in the notation line, or a move button
+  /// (|< < > >|), starts training from that position.
+  void _trainFrom(int ply) {
+    _goTo(ply);
+    _startTraining();
+  }
+
+  void _stopTraining() {
+    _trainRun++;
+    setState(() {
+      _yourTurn = false;
+      _hintMoves = [];
+      _feedback = null;
+      _hint = false;
+    });
+  }
+
+  /// Drops the moves of the line after [ply].
+  void _cutLine(int ply) {
+    _line.removeRange(ply, _line.length);
+    _sans.removeRange(ply, _sans.length);
+    _positions.removeRange(ply + 1, _positions.length);
+  }
+
+  /// The next step of a training line, as the core decides: the user's
+  /// turn (wait for their move), the other side's move, or the end.
+  Future<void> _trainStep(int run) async {
+    final step = await CoreBridge.trainNext();
+    if (run != _trainRun || !mounted) return;
+    if (step.complete) {
+      _lineComplete(run);
+      return;
+    }
+    final opponent = step.opponent;
+    if (opponent == null) {
+      setState(() {
+        _yourTurn = true;
+        _hintMoves = [];
+      });
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    if (run != _trainRun || !mounted) return;
+    _append(opponent);
+    _trainStep(run);
+  }
+
+  /// The hint: arrows for the user's book moves; the core counts it once.
+  Future<void> _toggleHint() async {
+    if (_hint) {
+      setState(() => _hint = false);
+      return;
+    }
+    final run = _trainRun;
+    final moves = await CoreBridge.trainHint();
+    if (run != _trainRun || !mounted || !_yourTurn) return;
+    setState(() {
+      _hintMoves = moves;
+      _hint = true;
+    });
+  }
+
+  /// No more book moves: "Line complete", then a new line from the start
+  /// of the training. Without any book move there, it says so and waits.
+  Future<void> _lineComplete(int run) async {
+    if (_ply == _trainStart) {
+      _showFeedback(_Feedback.noMoves, null);
+      return;
+    }
+    await _showFeedback(_Feedback.complete, const Duration(milliseconds: 1600));
+    if (run != _trainRun || !mounted) return;
+    await CoreBridge.trainRestart();
+    if (run != _trainRun || !mounted) return;
+    setState(() => _cutLine(_trainStart));
+    _goTo(_trainStart);
+    _trainStep(run);
+  }
+
+  /// A move of the user in train mode, checked by the core: right (it is
+  /// played, then the other side answers) or wrong (the piece goes back).
+  Future<void> _trainMove(NormalMove move) async {
+    final pos = _position;
+    final run = _trainRun;
+    if (!_yourTurn || _checking || !pos.isLegal(pos.normalizeMove(move))) {
+      _board.updatePosition(_game()); // not the user's turn: the piece goes back
+      return;
+    }
+    _checking = true;
+    final right = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
+    if (run != _trainRun || !mounted) return;
+    if (!right) {
+      _board.updatePosition(_game());
+      await _showFeedback(_Feedback.wrong, const Duration(milliseconds: 900));
+      return;
+    }
+    setState(() {
+      _yourTurn = false;
+      _hintMoves = [];
+      _hint = false;
+    });
+    _append(move);
+    await _showFeedback(_Feedback.right, const Duration(milliseconds: 800));
+    if (run != _trainRun || !mounted) return;
+    _trainStep(run);
+  }
+
+  /// Shows [feedback] below the board, for [duration] (null: until the next).
+  Future<void> _showFeedback(_Feedback feedback, Duration? duration) async {
+    final count = ++_feedbackCount;
+    setState(() => _feedback = feedback);
+    if (duration == null) return;
+    await Future<void>.delayed(duration);
+    if (mounted && count == _feedbackCount) setState(() => _feedback = null);
+  }
+
+  /// Below the board in train mode: whose turn it is, or the feedback.
+  Widget _trainPanel(double height, double fontSize) {
+    final dim = Theme.of(context).hintColor;
+    final (IconData? icon, Color color, String text) = switch (_feedback) {
+      _Feedback.right => (Icons.check_circle, _rightColor, ''),
+      _Feedback.wrong => (Icons.cancel, _wrongColor, ''),
+      _Feedback.complete => (Icons.check_circle, _rightColor, 'Line complete'),
+      _Feedback.noMoves => (null, dim, 'No book moves from here'),
+      null => (null, dim, _yourTurn ? 'Your move' : ''),
+    };
+    return SizedBox(
+      height: height,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (icon != null) Icon(icon, color: color, size: height * 0.7),
+          if (icon != null && text.isNotEmpty) const SizedBox(width: 12),
+          if (text.isNotEmpty)
+            Text(
+              text,
+              style: TextStyle(fontSize: fontSize * 0.8, color: color, fontWeight: FontWeight.bold),
+            ),
+        ],
+      ),
+    );
   }
 
   /// Long press on a book move (build mode), as the desktop's right-click
@@ -1007,6 +1240,7 @@ class _HomePageState extends State<HomePage> {
           _MenuPage.main => _mainItems(),
           _MenuPage.books => _bookItems(),
           _MenuPage.settings => _settingsItems(),
+          _MenuPage.mode => _modeItems(),
         },
       ),
     );
@@ -1018,23 +1252,12 @@ class _HomePageState extends State<HomePage> {
     final switchSide = target ?? (_activeBook ?? BookSide.white).other;
     return [
       ListTile(
-        leading: Icon(
-          _buildMode ? Icons.visibility_outlined : Icons.construction,
-          color: _buildMode ? null : _buildTextColor,
-        ),
-        title: Text(_buildMode ? 'Go to View Mode' : 'Go to Build Mode'),
-        subtitle: Text(
-          _activeBook == null
-              ? 'Import or create a book first'
-              : _buildMode
-              ? 'Explore the book, moves are not saved'
-              : 'Every move you play is saved to the book',
-        ),
+        leading: Icon(_mode.icon, color: _mode.color),
+        title: const Text('Mode'),
+        subtitle: Text(_activeBook == null ? 'Import or create a book first' : '${_mode.label}: ${_mode.description}'),
+        trailing: const Icon(Icons.chevron_right),
         enabled: _activeBook != null,
-        onTap: () {
-          _closeMenu();
-          _setBuildMode(!_buildMode);
-        },
+        onTap: () => setState(() => _menuPage = _MenuPage.mode),
       ),
       ListTile(
         leading: const Icon(Icons.swap_horiz),
@@ -1066,7 +1289,7 @@ class _HomePageState extends State<HomePage> {
       ListTile(
         leading: const Icon(Icons.settings_outlined),
         title: const Text('Settings'),
-        subtitle: const Text('Coordinates, speeds'),
+        subtitle: const Text('Coordinates, speeds, book move arrow'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => setState(() => _menuPage = _MenuPage.settings),
       ),
@@ -1091,6 +1314,24 @@ class _HomePageState extends State<HomePage> {
     const Divider(height: 1),
   ];
 
+  List<Widget> _modeItems() => [
+    ..._subPageHeader('Mode'),
+    for (final mode in _Mode.values)
+      ListTile(
+        leading: Icon(mode == _mode ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+        title: Text(
+          mode.label,
+          style: TextStyle(color: mode.color, fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(mode.description),
+        trailing: Icon(mode.icon, color: mode.color),
+        onTap: () {
+          _closeMenu();
+          _setMode(mode);
+        },
+      ),
+  ];
+
   List<Widget> _bookItems() => [
     ..._subPageHeader('Books'),
     ListTile(
@@ -1111,6 +1352,16 @@ class _HomePageState extends State<HomePage> {
       onTap: () {
         _closeMenu();
         _newBook();
+      },
+    ),
+    ListTile(
+      leading: const Icon(Icons.restart_alt),
+      title: const Text('Reset Training Progress'),
+      subtitle: Text(_activeBook == null ? 'No book yet' : 'Every move\'s mastery back to 0'),
+      enabled: _activeBook != null,
+      onTap: () {
+        _closeMenu();
+        _resetMastery();
       },
     ),
     ListTile(
@@ -1157,6 +1408,13 @@ class _HomePageState extends State<HomePage> {
         if (v != null) setState(() => settings.animationSpeed = v);
       },
     ),
+    SwitchListTile(
+      secondary: const Icon(Icons.north_east),
+      title: const Text('Book Move Arrow'),
+      subtitle: const Text('Arrow on the board for the selected book move'),
+      value: settings.bookArrow,
+      onChanged: (v) => setState(() => settings.bookArrow = v),
+    ),
   ];
 
   // --- layout ----------------------------------------------------------
@@ -1164,19 +1422,27 @@ class _HomePageState extends State<HomePage> {
   Widget _boardWithCoordinates(double width) {
     final coords = settings.coordinates;
     final boardSettings = ChessboardSettings(
-      colorScheme: _buildMode ? _buildColorScheme : ChessboardColorScheme.blue,
+      colorScheme: switch (_mode) {
+        _Mode.view => ChessboardColorScheme.blue,
+        _Mode.build => _buildColorScheme,
+        _Mode.train => _trainColorScheme,
+      },
       enableCoordinates: coords == Coordinates.inside,
       animationDuration: settings.animationSpeed.animation,
       enablePremoves: false,
     );
-    final selected = _selected < _bookMoves.length ? _bookMoves[_selected].move : null;
+    final selected = _selected < _bookMoves.length && !_trainMode && settings.bookArrow
+        ? _bookMoves[_selected].move
+        : null;
     final engine = _engineOn ? _engineMove : null;
-    // the wide blue engine arrow below, the thin lime book arrow on top: when
-    // both are the same move, the lime line runs along the blue arrow
+    // the wide blue engine arrow below, the thin green book arrow on top: when
+    // both are the same move, the green line runs along the blue arrow
     final arrows = [
-      if (engine != null)
-        BoardArrow(color: _engineArrowColor, move: engine, width: _engineArrowWidth, overshoot: _engineOvershoot),
-      if (selected != null) BoardArrow(color: _bookArrowColor, move: selected, width: _bookArrowWidth),
+      if (engine != null) BoardArrow(style: _engineArrow, move: engine),
+      if (selected != null) BoardArrow(style: _bookArrow, move: selected),
+      // train mode, hint: every book move of the user
+      if (_trainMode && _hint)
+        for (final m in _hintMoves) BoardArrow(style: _bookArrow, move: m),
     ];
     Widget board(double size) => Stack(
       children: [
@@ -1237,41 +1503,101 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// The top line, a status line: Stockfish's evaluation on the left
-  /// (engine on), "BUILD MODE" in bold red (build mode), the open book on
-  /// the right ("W_e4.bin (White)"); all in the same small type, the book
-  /// dimmer.
-  Widget _topLine() {
+  /// The top line, a status line of tappable fields: the mode, its symbol
+  /// and name (View blue-grey, Build red, Train green; opens the mode
+  /// choice), Stockfish's evaluation (engine on; switches it off), and the
+  /// open book on the right ("W_e4.bin (White)"; switches to the other
+  /// side's book). The space between does nothing.
+  Widget _topLine(double height) {
     final evaluation = _engineOn && _autoplay == null ? _evaluation : null;
-    const size = 15.0;
+    final size = height * 0.33;
+    final book = _activeBook;
+    final target = _switchTarget;
+    // a field: rounded, a faint background, as high as the line allows
+    Widget field({required Widget child, required VoidCallback onTap, required String tooltip, Color? tint}) => Tooltip(
+      message: tooltip,
+      child: SizedBox(
+        height: height - 8, // the line's height less its padding: a big target
+        child: Material(
+          color: (tint ?? Colors.white).withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(8),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: size * 0.7),
+              child: Center(widthFactor: 1, child: child),
+            ),
+          ),
+        ),
+      ),
+    );
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       child: Row(
         children: [
-          if (evaluation != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
+          if (book != null)
+            field(
+              tooltip: 'Change Mode',
+              tint: _mode.color,
+              onTap: () => setState(() {
+                _menuOpen = true;
+                _menuPage = _MenuPage.mode;
+              }),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(_mode.icon, size: size * 1.25, color: _mode.color),
+                  SizedBox(width: size * 0.4),
+                  Text(
+                    _mode.label,
+                    style: TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
+                  ),
+                ],
+              ),
+            ),
+          if (evaluation != null) ...[
+            const SizedBox(width: 8),
+            field(
+              tooltip: 'Engine off',
+              onTap: _toggleEngine,
               child: Text(
                 evaluation,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: size,
                   fontWeight: FontWeight.bold,
-                  fontFeatures: [FontFeature.tabularFigures()],
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
-          if (_buildMode)
-            const Text(
-              'BUILD MODE',
-              style: TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _buildTextColor, letterSpacing: 1),
-            ),
-          const SizedBox(width: 16),
+          ],
+          // the rest of the line; the book on its right, the space before it does nothing
           Expanded(
-            child: Text(
-              _activeBook == null ? '' : '${settings.bookName(_activeBook!)} (${_activeBook!.marker})',
-              textAlign: TextAlign.right,
-              style: const TextStyle(fontSize: size, color: Color(0x66FFFFFF)),
-              overflow: TextOverflow.ellipsis,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: book == null
+                  ? null
+                  : field(
+                      tooltip: target != null ? 'Switch to ${target.marker}' : 'Import a White and a Black book first',
+                      onTap: () =>
+                          target != null ? _activate(target) : _message('Import a White and a Black book first'),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (target != null) ...[
+                            Icon(Icons.swap_horiz, size: size * 1.2, color: const Color(0x99FFFFFF)),
+                            SizedBox(width: size * 0.3),
+                          ],
+                          Flexible(
+                            child: Text(
+                              '${settings.bookName(book)} (${book.marker})',
+                              style: TextStyle(fontSize: size, color: const Color(0x99FFFFFF)),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
             ),
           ),
         ],
@@ -1342,16 +1668,18 @@ class _HomePageState extends State<HomePage> {
                   Column(
                     children: [
                       // top line: evaluation (engine on) | open book, small
-                      SizedBox(height: layout.status, child: _topLine()),
+                      SizedBox(height: layout.status, child: _topLine(layout.status)),
                       NotationLine(
                         height: layout.notation,
                         fontSize: layout.notationFont,
-                        sans: _sans,
+                        // train mode: no moves ahead, they would give the answer away
+                        sans: _trainMode ? _sans.sublist(0, _ply) : _sans,
                         ply: _ply,
-                        onTap: _goTo,
+                        // train mode: a tapped move is where the training starts anew
+                        onTap: (ply) => _trainMode ? _trainFrom(ply) : _goTo(ply),
                         // the position on the board is a transposition: tapping the mark
                         // after the current move lists every move order to it
-                        transpositionPlies: _autoplay == null ? _transpositionPlies : const {},
+                        transpositionPlies: _autoplay == null && !_trainMode ? _transpositionPlies : const {},
                         onTranspositions: _showTranspositionsAt,
                       ),
                       _boardWithCoordinates(board),
@@ -1375,6 +1703,8 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ),
                         )
+                      else if (_trainMode)
+                        _trainPanel(layout.strip, layout.stripFont)
                       else
                         BookStrip(
                           height: layout.strip,
@@ -1386,6 +1716,8 @@ class _HomePageState extends State<HomePage> {
                           onSelected: (i) => setState(() => _selected = i),
                           onPlay: (m) => _play(m.move),
                           onLongPress: _moveMenu,
+                          // the user's turn: how well they know each move
+                          showMastery: _position.turn == _userSide,
                         ),
                       if (_transpositions == null) const Spacer(),
                     ],
@@ -1405,13 +1737,34 @@ class _HomePageState extends State<HomePage> {
 
   /// Three rows of big buttons in a grid of four, menu, back and forward
   /// nearest the thumb:
-  ///   transpositions  -  edit weight  delete     (the last two in build mode)
+  ///   -  -  edit weight  delete     (in build mode; transpositions: the mark in the notation line)
   ///   |<  flip  engine  >|
   ///   menu  play  <  >
   /// Each button shows its touch area as an anthracite rounded field.
   Widget _buttons() {
+    // train mode: the engine stays off, the move buttons start training anew
+    final train = _trainMode;
     final atStart = _ply == 0;
     final atEnd = _ply >= _line.length;
+    final go = train ? _trainFrom : _goTo;
+    // train mode: back and forward go to the user's previous / next turn --
+    // a step to the other side's turn would only make it move again at once
+    int back() {
+      var ply = _ply - 1;
+      while (train && ply > 0 && _positions[ply].turn != _userSide) {
+        ply--;
+      }
+      return ply;
+    }
+
+    int forward() {
+      var ply = _ply + 1;
+      while (train && ply < _line.length && _positions[ply].turn != _userSide) {
+        ply++;
+      }
+      return ply;
+    }
+
     final lime = Theme.of(context).colorScheme.primary;
     final selected = _selected < _bookMoves.length && _autoplay == null ? _bookMoves[_selected] : null;
     // every button but the menu button closes an open menu first
@@ -1444,7 +1797,6 @@ class _HomePageState extends State<HomePage> {
         );
     // an empty place in the grid
     final gap = Expanded(child: SizedBox(height: layout.button));
-    final transpositions = _hereTransposition && _autoplay == null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       child: Column(
@@ -1452,11 +1804,7 @@ class _HomePageState extends State<HomePage> {
           if (layout.topRow)
             Row(
               children: [
-                // only there when the position on the board is a transposition
-                if (transpositions)
-                  button(transpositionIcon(layout.icon), 'Transpositions', _showTranspositionsHere)
-                else
-                  gap,
+                gap,
                 gap,
                 if (_buildMode) ...[
                   button(const Icon(Icons.edit), 'Edit Weight', selected == null ? null : () => _editWeight(selected)),
@@ -1473,15 +1821,15 @@ class _HomePageState extends State<HomePage> {
             ),
           Row(
             children: [
-              button(const Icon(Icons.first_page), 'Start', atStart ? null : () => _goTo(0)),
+              button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
               button(const Icon(Icons.swap_vert), 'Flip Board', _flip),
               button(
                 Glow(on: _engineOn, child: const ImageIcon(AssetImage('assets/engine.png'))),
                 _engineOn ? 'Engine off' : 'Engine on',
-                _toggleEngine,
+                train ? null : _toggleEngine,
                 color: _engineOn ? lime : null,
               ),
-              button(const Icon(Icons.last_page), 'End', atEnd ? null : () => _goTo(_line.length)),
+              button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length)),
             ],
           ),
           Row(
@@ -1493,13 +1841,22 @@ class _HomePageState extends State<HomePage> {
                 color: _menuOpen ? lime : null,
                 keepsMenu: true,
               ),
-              button(
-                Icon(_autoplay != null ? Icons.stop : Icons.play_arrow),
-                _autoplay != null ? 'Stop' : 'Play Current Line',
-                _line.isEmpty ? null : _togglePlayLine,
-              ),
-              button(const Icon(Icons.chevron_left), 'Back', atStart ? null : () => _goTo(_ply - 1)),
-              button(const Icon(Icons.chevron_right), 'Forward', atEnd ? null : () => _goTo(_ply + 1)),
+              if (train)
+                // the hint: arrows for the user's book moves
+                button(
+                  Glow(on: _hint, child: const Icon(Icons.question_mark)),
+                  _hint ? 'Hide Hint' : 'Hint',
+                  _yourTurn ? _toggleHint : null,
+                  color: _hint ? lime : null,
+                )
+              else
+                button(
+                  Icon(_autoplay != null ? Icons.stop : Icons.play_arrow),
+                  _autoplay != null ? 'Stop' : 'Play Current Line',
+                  _line.isEmpty ? null : _togglePlayLine,
+                ),
+              button(const Icon(Icons.chevron_left), 'Back', atStart ? null : () => go(back())),
+              button(const Icon(Icons.chevron_right), 'Forward', atEnd ? null : () => go(forward())),
             ],
           ),
         ],
@@ -1509,7 +1866,23 @@ class _HomePageState extends State<HomePage> {
 }
 
 /// The pages of the menu panel.
-enum _MenuPage { main, books, settings }
+enum _MenuPage { main, books, settings, mode }
+
+/// The three modes, each with its board colour (see the colour schemes).
+enum _Mode {
+  view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
+  build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
+  train('Train', 'Play your book moves from memory', Icons.fitness_center, _trainTextColor);
+
+  const _Mode(this.label, this.description, this.icon, this.color);
+  final String label;
+  final String description;
+  final IconData icon;
+  final Color color;
+}
+
+/// What train mode shows below the board for a moment.
+enum _Feedback { right, wrong, complete, noMoves }
 
 /// The sizes of the rows around the board, from roomy to tight. The board
 /// is always as wide as the screen; on short screens the rows give way.
@@ -1534,14 +1907,14 @@ class _Layout {
   final double stripFont;
   final double button; // a row of buttons, with its margins
   final double icon;
-  final bool topRow; // the row with Transpositions / Edit Weight / Delete
+  final bool topRow; // the row with Edit Weight / Delete
 
   double get fixedHeight =>
       status + notation + gap + strip + (topRow ? 3 : 2) * button + 8; // 8: the button block's padding
 
   /// Most phones, e.g. 20:9 ones with normal display size.
   static const normal = _Layout(
-    status: 28,
+    status: 52,
     notation: 80,
     notationFont: 28,
     gap: 16,
@@ -1554,7 +1927,7 @@ class _Layout {
 
   /// Shorter screens: slimmer rows, smaller type.
   static const compact = _Layout(
-    status: 24,
+    status: 46,
     notation: 56,
     notationFont: 22,
     gap: 6,
@@ -1568,7 +1941,7 @@ class _Layout {
   /// Short screens (16:9 phones, large display size): also without the top
   /// row of buttons.
   static const tight = _Layout(
-    status: 24,
+    status: 46,
     notation: 56,
     notationFont: 22,
     gap: 6,

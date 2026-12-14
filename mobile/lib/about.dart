@@ -11,10 +11,15 @@ Future<void> showAbout(BuildContext context) async {
   final version = (await PackageInfo.fromPlatform()).version;
   if (!context.mounted) return;
   final theme = Theme.of(context);
-  final linkStyle = TextStyle(color: theme.colorScheme.primary, decoration: TextDecoration.underline);
-  TextSpan link(String text, String url, {double? fontSize}) => TextSpan(
+  // the underline in the text's lime, not the default grey
+  final linkStyle = TextStyle(
+    color: theme.colorScheme.primary,
+    decoration: TextDecoration.underline,
+    decorationColor: theme.colorScheme.primary,
+  );
+  TextSpan link(String text, String url, {TextStyle? style}) => TextSpan(
     text: text,
-    style: linkStyle.copyWith(fontSize: fontSize),
+    style: style ?? linkStyle,
     recognizer: TapGestureRecognizer()..onTap = () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
   );
   await showDialog<void>(
@@ -42,7 +47,7 @@ Future<void> showAbout(BuildContext context) async {
             const Divider(height: 32),
             const Text('For open-source chess broadcasting hard- and software, tournaments and more visit:'),
             const SizedBox(height: 12),
-            Text.rich(link('www.gambitgear.ch', 'https://www.gambitgear.ch', fontSize: 22)),
+            Text.rich(link('www.gambitgear.ch', 'https://www.gambitgear.ch', style: linkStyle.copyWith(fontSize: 22))),
           ],
         ),
       ),

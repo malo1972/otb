@@ -57,6 +57,10 @@ class Settings {
   Speed get animationSpeed => _enum(Speed.values, 'animation_speed', Speed.medium);
   set animationSpeed(Speed v) => _prefs.setString('animation_speed', v.name);
 
+  /// The lime arrow on the board for the book move in the strip's window.
+  bool get bookArrow => _prefs.getBool('book_arrow') ?? true;
+  set bookArrow(bool v) => _prefs.setBool('book_arrow', v);
+
   /// The two books, one per side: the app's own copy of each file and its
   /// original name. [activeBook] is the side whose book is open.
   String? bookPath(BookSide side) => _prefs.getString('${side.name}_book_path');

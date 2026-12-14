@@ -11,15 +11,16 @@ import json
 import chess
 import chess.polyglot
 
-from otb_core import MAX_WEIGHT, Book, load_book, scan_pgn_players
+from otb_core import MAX_WEIGHT, Book, TrainingSession, load_book, mastery_day, scan_pgn_players
 
 _book: Book | None = None
 
 
 def open_book(path: str) -> str:
     """Opens a Polyglot book; it stays open for book_moves."""
-    global _book
+    global _book, _session
     _book = Book.open(path)
+    _session = None  # a training belongs to the book it started in
     return json.dumps({"color": _book.color, "entries": len(_book.entries)})
 
 
@@ -32,18 +33,71 @@ def book_color(path: str) -> str:
 
 def book_moves(line: str) -> str:
     """The book moves of the position after `line`, most weighted first:
-    [{"uci": "g1f3", "san": "Nf3", "weight": 12}, ...]. Castling is given
-    as the king's own move (e1g1), the way the board expects it."""
+    [{"uci": "g1f3", "san": "Nf3", "weight": 12, "mastery": 3}, ...].
+    Castling is given as the king's own move (e1g1), the way the board
+    expects it."""
     if _book is None:
         return "[]"
     board = chess.Board()
     for uci in line.split():
         board.push_uci(uci)
+    today = mastery_day()
     moves = []
     for entry, move in _book.moves_at(board):
         san = board.san(move)
-        moves.append({"uci": board.parse_san(san).uci(), "san": san, "weight": entry.weight})
+        moves.append({
+            "uci": board.parse_san(san).uci(),
+            "san": san,
+            "weight": entry.weight,
+            "mastery": _book.mastery(entry, today),
+        })
     return json.dumps(moves)
+
+
+# --- train mode: the rules are in otb_core.TrainingSession -----------------
+
+_session: TrainingSession | None = None
+
+
+def reset_mastery() -> str:
+    """Erases all training progress of the open book: {"moves": 2}."""
+    return json.dumps({"moves": _book.reset_mastery()})
+
+
+def train_start(line: str, user_color: str) -> str:
+    """Starts training in the position after `line`; the user plays
+    user_color ("White" or "Black")."""
+    global _session
+    color = chess.WHITE if user_color == "White" else chess.BLACK
+    _session = TrainingSession(_book, color, _board(line))
+    return "{}"
+
+
+def train_next() -> str:
+    """The next step of the line: {"complete": true} (no book move left),
+    {"user": true} (the user's turn) or {"opponent": "e7e5"} (the other
+    side's move, already played in the session)."""
+    if _session.is_complete():
+        return json.dumps({"complete": True})
+    if _session.user_to_move():
+        return json.dumps({"user": True})
+    return json.dumps({"opponent": _session.opponent_move().uci()})
+
+
+def train_answer(uci: str) -> str:
+    """The user's move: {"right": true} or {"right": false}."""
+    return json.dumps({"right": _session.answer(_session.board.parse_uci(uci))})
+
+
+def train_hint() -> str:
+    """The user's book moves, to be shown as arrows: {"moves": ["g1f3", ...]}."""
+    return json.dumps({"moves": [move.uci() for move in _session.hint()]})
+
+
+def train_restart() -> str:
+    """Back to where the training started, for the next line."""
+    _session.restart()
+    return "{}"
 
 
 # --- build mode: every change is written to the book file at once ----------
