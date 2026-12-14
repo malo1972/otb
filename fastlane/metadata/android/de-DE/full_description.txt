@@ -1,0 +1,34 @@
+Opening Tree Builder (OTB) hält dein Schach-Eröffnungsrepertoire auf dem Telefon: ein Buch für Weiss, eines für Schwarz. Die Bücher sind normale Polyglot-Dateien. Du kannst sie also auch mit der Desktop-App OTB für Windows, Linux und macOS und mit anderen Schachprogrammen verwenden.
+
+ANSICHTSMODUS – Repertoire erkunden
+• Unter dem Brett die Buchzüge jeder Stellung in einer Leiste
+• Durch die Züge wischen; der ausgewählte wird als Pfeil gezeigt
+• Zug antippen, um ihn zu spielen; in der Variante vor- und zurückgehen
+• Züge, die über eine andere Zugfolge zur selben Stellung führen, sind markiert
+• Die aktuelle Variante mit einem Tipp abspielen
+
+BAUMODUS – Repertoire erweitern
+• Jeder gespielte Zug wird sofort im Buch gespeichert
+• Das Gewicht eines Zuges ändern, um den bevorzugten zu markieren
+• Einen Zug mit allen folgenden Zügen löschen
+• PGN-Dateien importieren, zum Beispiel deine von lichess exportierten Partien, auf Wunsch nur die Partien bestimmter Spieler
+
+TRAININGSMODUS – Repertoire lernen
+• Deine Buchzüge aus dem Gedächtnis spielen; die App antwortet mit den Buchzügen des Gegners
+• Ein Hinweis zeigt deine Buchzüge, wenn du nicht weiterweisst
+• Die App merkt sich, wie gut du jeden Zug kennst, und fragt die schwachen öfter ab
+• Der Trainingsstand wird in der Buchdatei selbst gespeichert
+
+STOCKFISH EINGEBAUT
+• Engine einschalten: bester Zug als Pfeil und die Bewertung
+• Keine Einrichtung nötig, funktioniert offline
+
+DEINE DATEN BLEIBEN BEI DIR
+• Kein Konto, keine Werbung, kein Tracking, kein Internetzugriff
+• Ein Buch mit einem Tipp teilen oder speichern, um es am Computer zu verwenden
+
+FREI UND QUELLOFFEN
+OTB ist freie Software unter der GNU GPL v3 (oder einer späteren Version). Du darfst sie kostenlos nutzen, weitergeben und verändern. Stockfish steht ebenfalls unter der GNU GPL v3.
+
+Quellcode und Anleitung: https://github.com/malo1972/otb
+Projektseite: https://gambitgear.ch/de/projects/opening-tree-builder.html

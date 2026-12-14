@@ -1,0 +1,34 @@
+Opening Tree Builder (OTB) keeps your chess opening repertoire on your phone: one book for White, one for Black. The books are standard Polyglot files, so you can use the same files with the OTB desktop app for Windows, Linux and macOS, and with other chess tools.
+
+VIEW MODE – explore your repertoire
+• The book moves of each position in a strip below the board
+• Swipe through the moves; the selected one is shown as an arrow
+• Tap a move to play it, step back and forward through the line
+• Moves that lead to a position reached by another move order are marked
+• Replay the current line with one tap
+
+BUILD MODE – grow your repertoire
+• Every move you play is saved to the book at once
+• Change the weight of a move to show which one you prefer
+• Delete a move together with all moves that follow it
+• Import PGN files, for example your games exported from lichess, optionally only the games of chosen players
+
+TRAIN MODE – learn your repertoire
+• Play your book moves from memory; the app answers with the opponent's book moves
+• A hint shows your book moves when you are stuck
+• The app remembers how well you know each move and asks the weak ones more often
+• The training progress is stored in the book file itself
+
+STOCKFISH BUILT IN
+• Turn on the engine for its best move as an arrow and the evaluation
+• No setup needed, works offline
+
+YOUR DATA STAYS YOURS
+• No account, no ads, no tracking, no internet access
+• Share or save a book with one tap to use it on your computer
+
+FREE AND OPEN SOURCE
+OTB is free software, licensed under the GNU GPL v3 (or any later version). You may use, share and modify it free of charge. Stockfish is also licensed under the GNU GPL v3.
+
+Source code and manual: https://github.com/malo1972/otb
+Project page: https://gambitgear.ch/projects/opening-tree-builder.html

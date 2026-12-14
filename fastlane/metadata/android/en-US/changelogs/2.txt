@@ -1,0 +1,5 @@
+• New Train mode: play your book moves from memory, with hints; the app remembers how well you know each move
+• Modes View, Build and Train, shown in a tappable status line
+• Arrows in the look of lichess.org: green for the book move, blue for the engine
+• Setting to hide the book move arrow
+• Book moves closer together, without weights

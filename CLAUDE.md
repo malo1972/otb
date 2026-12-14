@@ -14,6 +14,8 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
 - `mobile/` – the Android app (Flutter); uses `core/otb_core.py` through
   Chaquopy. Build and signing notes in `mobile/README.md`, Play Store
   listing in `mobile/store/`
+- `fastlane/metadata/android/` – F-Droid store texts (en-US, de-DE), icon,
+  screenshots; add `changelogs/<versionCode>.txt` for each Android release
 - `tests/` – unittest suite; run with
   `uv run python -m unittest discover -s tests -t .`. The book tests run
   twice: directly against `Book` and through MainWindow (`tests/adapters.py`).

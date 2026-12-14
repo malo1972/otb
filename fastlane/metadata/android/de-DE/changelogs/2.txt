@@ -1,0 +1,5 @@
+• Neuer Trainingsmodus: Buchzüge aus dem Gedächtnis spielen, mit Hinweisen; die App merkt sich, wie gut du jeden Zug kennst
+• Modi Ansicht, Bauen und Training, in einer antippbaren Statuszeile
+• Pfeile wie auf lichess.org: grün für den Buchzug, blau für die Engine
+• Einstellung, um den Pfeil des Buchzugs auszublenden
+• Buchzüge enger beisammen, ohne Gewichte
