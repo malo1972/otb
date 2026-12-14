@@ -15,12 +15,15 @@
 
 """OTB's book logic, without any user interface: the Polyglot file format
 and the Book class (moves per position, transpositions, build mode,
-deleting, PGN import, search). Depends only on python-chess, so it can be
+deleting, PGN import, search, mastery), and the TrainingSession of train
+mode. Depends only on python-chess, so it can be
 shared by the desktop app (otb.py) and other front ends."""
 
 from __future__ import annotations
 
+import datetime
 import os
+import random
 import re
 import struct
 from collections import deque
@@ -47,6 +50,57 @@ BOOK_COLORS = {1: "White", 2: "Black", 3: "Both"}  # marker weight -> color
 BOOK_COLOR_PREFIXES = {"White": "W_", "Black": "B_", "Both": "WB_"}  # file name prefix of new books
 
 MAX_WEIGHT = 0xFFFF  # polyglot stores the weight as an unsigned 16-bit value
+
+# Mastery: how reliably the user knows one of their book moves, 0 (not at
+# all) to 10 (always right), learned in train mode. Stored in the entry's
+# 32-bit learn field, which the Polyglot format leaves to programs for
+# learning data:
+#   bits 31-24  MASTERY_MARK, telling OTB's data apart from other programs'
+#   bits 23-20  mastery 0-10
+#   bits 19-4   day of the last training, counted from MASTERY_EPOCH
+#   bits 3-0    free
+# A learn field without the mark (0, or another program's data) counts as
+# mastery 0, never trained.
+MASTERY_MARK = 0x4D  # "M"
+MASTERY_MAX = 10
+MASTERY_EPOCH = datetime.date(2026, 1, 1)
+MASTERY_DECAY_DAYS = 14  # mastery drops by one per 14 days without training
+MASTERY_STEP = {"right": +1, "wrong": -3, "hint": -1}
+# Train mode asks a move with a chance growing with its "need", 1 - mastery/10;
+# a mastered move keeps a small need, so it still comes up now and then.
+MASTERY_MIN_NEED = 0.03
+
+
+def mastery_day(date: datetime.date | None = None) -> int:
+    """The day number stored in the learn field (today if date is None)."""
+    days = ((date or datetime.date.today()) - MASTERY_EPOCH).days
+    return max(0, min(days, 0xFFFF))
+
+
+def pack_mastery(mastery: int, day: int) -> int:
+    mastery = max(0, min(mastery, MASTERY_MAX))
+    return (MASTERY_MARK << 24) | (mastery << 20) | ((day & 0xFFFF) << 4)
+
+
+def unpack_mastery(learn: int) -> tuple[int, int] | None:
+    """(stored mastery, day of the last training), or None without OTB's mark."""
+    if learn >> 24 != MASTERY_MARK:
+        return None
+    return min((learn >> 20) & 0xF, MASTERY_MAX), (learn >> 4) & 0xFFFF
+
+
+def mastery_of(learn: int, today: int) -> int:
+    """The mastery as of day `today`: the stored value minus what was forgotten
+    since the last training."""
+    stored = unpack_mastery(learn)
+    if stored is None:
+        return 0
+    mastery, day = stored
+    return max(0, mastery - max(0, today - day) // MASTERY_DECAY_DAYS)
+
+
+def mastery_need(learn: int, today: int) -> float:
+    return max(MASTERY_MIN_NEED, 1 - mastery_of(learn, today) / MASTERY_MAX)
 
 
 @dataclass
@@ -454,6 +508,91 @@ class Book:
         entry.weight = weight
         self.save()
 
+    # --- training ------------------------------------------------------
+
+    def mastery(self, entry: BookEntry, today: int | None = None) -> int:
+        return mastery_of(entry.learn, mastery_day() if today is None else today)
+
+    def record_training(
+        self, board: chess.Board, move: chess.Move | None, result: str, today: int | None = None
+    ) -> None:
+        """Train mode: the user's answer in the position on `board`.
+        "right": `move` (a book move) gains a point of mastery. "wrong" and
+        "hint": every book move in the position loses points -- the user knew
+        none of them. Written to the file at once."""
+        today = mastery_day() if today is None else today
+        step = MASTERY_STEP[result]
+        if result == "right":
+            changed = [entry for entry, book_move in self.moves_at(board) if book_move == move]
+        else:
+            changed = [entry for entry, _ in self.moves_at(board)]
+        records = len(self.entries) + (self.color is not None)
+        for entry in changed:
+            entry.learn = pack_mastery(mastery_of(entry.learn, today) + step, today)
+            if not patch_book(self.path, entry, False, records):
+                self.save()
+                break  # save wrote every entry, including the others
+
+    def reset_mastery(self) -> int:
+        """Erases all training progress: every move's mastery back to 0.
+        Only OTB's mastery data is cleared; other programs' learn data stays.
+        Returns the number of moves that had any; the file is written only then."""
+        trained = [e for e in self.entries if unpack_mastery(e.learn) is not None]
+        for entry in trained:
+            entry.learn = 0
+        if trained:
+            self.save()
+        return len(trained)
+
+    def training_needs(self, user_color: chess.Color, today: int | None = None, max_depth: int = 40):
+        """need(key, turn, depth): how much the line from a position still has
+        to be trained, 0-1 -- the largest need of the user's book moves in it,
+        a little less the further away they are. Works on the stored
+        position keys only (no boards), so it stays fast for big books."""
+        today = mastery_day() if today is None else today
+        entries_by_key = self._entries_by_key()
+        memo: dict[int, float] = {}
+        on_path: set[int] = set()
+
+        def need(key: int, turn: chess.Color, depth: int) -> float:
+            if depth == 0 or key in on_path:
+                return 0.0
+            if key in memo:
+                return memo[key]
+            entries = [e for e in entries_by_key.get(key, []) if e.resulting_key is not None]
+            on_path.add(key)
+            best = 0.0
+            for e in entries:
+                after = need(e.resulting_key, not turn, depth - 1)
+                if turn == user_color:
+                    best = max(best, mastery_need(e.learn, today), 0.9 * after)
+                else:
+                    best = max(best, after)
+            on_path.discard(key)
+            memo[key] = best
+            return best
+
+        return lambda key, turn, depth=max_depth: need(key, turn, depth)
+
+    def training_move(
+        self, board: chess.Board, user_color: chess.Color, today: int | None = None, rng: random.Random | None = None
+    ) -> chess.Move | None:
+        """Train mode, the other side's move: a book move chosen at random,
+        steered towards lines whose moves the user knows least. The chance
+        of each move is the need of the line after it, times its weight
+        relative to the most weighted move (at least 0.2), so the main line
+        comes first among lines that need the same training."""
+        moves = self.moves_at(board)
+        if not moves:
+            return None
+        need = self.training_needs(user_color, today)
+        top = max(entry.weight for entry, _ in moves) or 1
+        chances = []
+        for entry, move in moves:
+            after = need(entry.resulting_key, not board.turn) if entry.resulting_key is not None else 0.0
+            chances.append(max(after, MASTERY_MIN_NEED) * max(entry.weight / top, 0.2))
+        return (rng or random).choices([move for _, move in moves], weights=chances)[0]
+
     def moves_deleted_with(self, entry: BookEntry) -> list[BookEntry]:
         """entry plus every entry that can no longer be reached once entry is
         gone. Positions still reachable by another move order (transpositions)
@@ -606,3 +745,89 @@ class Book:
                 reached.add(e.resulting_key)
                 queue.append(e.resulting_key)
         return reached
+
+
+# --------------------------------------------------------------------------
+# Train mode
+# --------------------------------------------------------------------------
+
+class TrainingSession:
+    """Train mode without any user interface: the user plays their side of
+    the book from memory, the session plays the other side.
+
+    A session starts in a position (any position of the book) and walks one
+    line from there: on the user's turn, answer() checks their move -- any
+    book move is right -- and on the other side's turn opponent_move() plays
+    a book move, steered towards what the user knows least. When the side to
+    move has no book move left, the line is complete; restart() goes back to
+    the starting position for the next line.
+
+    Mastery: only the first answer per move counts -- right (+1), wrong (-3)
+    or asking for the hint (-1). Trying again after a mistake, or playing
+    the move the hint showed, changes nothing more."""
+
+    def __init__(
+        self,
+        book: Book,
+        user_color: chess.Color,
+        start: chess.Board,
+        today: int | None = None,
+        rng: random.Random | None = None,
+    ):
+        self.book = book
+        self.user_color = user_color
+        self.start = start.copy()
+        self.board = start.copy()
+        self.today = today
+        self.rng = rng
+        self._answered = False  # the user's move in this position has been scored
+
+    def user_to_move(self) -> bool:
+        return self.board.turn == self.user_color
+
+    def book_moves(self) -> list[chess.Move]:
+        """The book moves in the current position."""
+        return [move for _, move in self.book.moves_at(self.board)]
+
+    def is_complete(self) -> bool:
+        """The side to move has no book move left: the line is done."""
+        return not self.book.moves_at(self.board)
+
+    def opponent_move(self) -> chess.Move | None:
+        """The other side's book move, played on the session's board; None
+        when the line is complete. Only on the other side's turn."""
+        if self.user_to_move():
+            raise ValueError("it is the user's turn")
+        move = self.book.training_move(self.board, self.user_color, self.today, self.rng)
+        if move is not None:
+            self.board.push(move)
+            self._answered = False
+        return move
+
+    def answer(self, move: chess.Move) -> bool:
+        """The user's move: True (a book move, played on the session's
+        board) or False (anything else; the board stays as it is)."""
+        if not self.user_to_move():
+            raise ValueError("it is not the user's turn")
+        right = move in self.book_moves()
+        self._score("right" if right else "wrong", move)
+        if right:
+            self.board.push(move)
+            self._answered = False
+        return right
+
+    def hint(self) -> list[chess.Move]:
+        """The user's book moves, to be shown; costs mastery (once per move)."""
+        self._score("hint", None)
+        return self.book_moves()
+
+    def restart(self) -> None:
+        """Back to the starting position, for the next line."""
+        self.board = self.start.copy()
+        self._answered = False
+
+    def _score(self, result: str, move: chess.Move | None) -> None:
+        if self._answered:
+            return
+        self._answered = True
+        self.book.record_training(self.board, move, result, self.today)
