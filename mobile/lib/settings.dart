@@ -72,4 +72,9 @@ class Settings {
 
   BookSide? get activeBook => BookSide.values.where((v) => v.name == _prefs.getString('active_book')).firstOrNull;
   set activeBook(BookSide? v) => v == null ? _prefs.remove('active_book') : _prefs.setString('active_book', v.name);
+
+  /// The screen as it was when the app was left (JSON: book side, line,
+  /// move shown, mode, board orientation), restored at the next start.
+  String? get session => _prefs.getString('session');
+  set session(String? v) => v == null ? _prefs.remove('session') : _prefs.setString('session', v);
 }

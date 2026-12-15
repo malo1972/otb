@@ -4,11 +4,14 @@
 // board from chessground), book-move strip, and two rows of buttons below.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' as io;
 
 import 'package:chessground/chessground.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -128,15 +131,56 @@ class _HomePageState extends State<HomePage> {
 
   late final ChessboardController _board = ChessboardController(game: _game());
 
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
+    // the screen is saved whenever the app leaves the screen (Back, Home,
+    // another app), and comes back as it was at the next start
+    _lifecycle = AppLifecycleListener(onHide: _saveSession);
     final side = settings.activeBook;
-    if (side != null && _hasBook(side)) _activate(side);
+    if (side != null && _hasBook(side)) _activate(side).then((_) => _restoreSession(side));
+  }
+
+  void _saveSession() {
+    final side = _activeBook;
+    if (side == null) return;
+    settings.session = jsonEncode({
+      'book': side.name,
+      'line': [for (final m in _line) m.uci],
+      'ply': _ply,
+      'mode': _mode.name,
+      'orientation': _orientation.name,
+    });
+  }
+
+  /// The line, move, mode and board orientation the app was left with, if
+  /// that was in the book of [side].
+  void _restoreSession(BookSide side) {
+    final json = settings.session;
+    if (json == null || !mounted || _activeBook != side) return;
+    try {
+      final s = jsonDecode(json) as Map<String, dynamic>;
+      if (s['book'] != side.name) return;
+      final moves = [for (final uci in (s['line'] as List).cast<String>()) NormalMove.fromUci(uci)];
+      if (moves.isNotEmpty) {
+        _loadLine(moves);
+        _goTo((s['ply'] as int).clamp(0, _line.length));
+      }
+      setState(
+        () => _orientation = Side.values.firstWhere((v) => v.name == s['orientation'], orElse: () => _orientation),
+      );
+      final mode = _Mode.values.firstWhere((v) => v.name == s['mode'], orElse: () => _Mode.view);
+      _setMode(mode);
+    } catch (_) {
+      settings.session = null; // unreadable: start afresh
+    }
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _autoplay?.cancel();
     _engine?.dispose();
     _transpositionScroll.dispose();
@@ -604,6 +648,10 @@ class _HomePageState extends State<HomePage> {
 
   _Feedback? _feedback;
   int _feedbackCount = 0; // a newer feedback is not cleared by an older one's timer
+  // the user's last move on the board: a green tick (right) or a red cross
+  // (wrong) in the upper right corner of its target square
+  ({Square square, bool right})? _mark;
+  int _markCount = 0; // a newer mark is not cleared by an older one's timer
   bool _hint = false; // arrows for the user's book moves
   int _trainRun = 0; // steps of an older run (mode left, book switched) are dropped
 
@@ -623,6 +671,7 @@ class _HomePageState extends State<HomePage> {
       _yourTurn = false;
       _hintMoves = [];
       _feedback = null;
+      _mark = null;
       _hint = false;
     });
     _board.updatePosition(_game());
@@ -639,7 +688,9 @@ class _HomePageState extends State<HomePage> {
 
   void _stopTraining() {
     _trainRun++;
+    _checking = false;
     setState(() {
+      _mark = null;
       _yourTurn = false;
       _hintMoves = [];
       _feedback = null;
@@ -721,8 +772,25 @@ class _HomePageState extends State<HomePage> {
     final right = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
     if (run != _trainRun || !mounted) return;
     if (!right) {
+      // the wrong move stays on the board for a moment, with a red cross;
+      // then the piece goes back (the board takes no moves meanwhile)
+      final wrong = pos.play(pos.normalizeMove(move));
+      _checking = true;
+      _board.updatePosition(
+        GameData(
+          fen: wrong.fen,
+          lastMove: move,
+          playerSide: PlayerSide.none,
+          sideToMove: wrong.turn,
+          validMoves: makeLegalMoves(wrong),
+        ),
+      );
+      final count = _showMark(move.to, right: false);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      _checking = false;
+      if (run != _trainRun || !mounted) return;
+      if (count == _markCount) setState(() => _mark = null);
       _board.updatePosition(_game());
-      await _showFeedback(_Feedback.wrong, const Duration(milliseconds: 900));
       return;
     }
     setState(() {
@@ -731,9 +799,16 @@ class _HomePageState extends State<HomePage> {
       _hint = false;
     });
     _append(move);
-    await _showFeedback(_Feedback.right, const Duration(milliseconds: 800));
+    final count = _showMark(move.to, right: true);
+    await Future<void>.delayed(const Duration(milliseconds: 800));
     if (run != _trainRun || !mounted) return;
+    if (count == _markCount) setState(() => _mark = null);
     _trainStep(run);
+  }
+
+  int _showMark(Square square, {required bool right}) {
+    setState(() => _mark = (square: square, right: right));
+    return ++_markCount;
   }
 
   /// Shows [feedback] below the board, for [duration] (null: until the next).
@@ -749,8 +824,6 @@ class _HomePageState extends State<HomePage> {
   Widget _trainPanel(double height, double fontSize) {
     final dim = Theme.of(context).hintColor;
     final (IconData? icon, Color color, String text) = switch (_feedback) {
-      _Feedback.right => (Icons.check_circle, _rightColor, ''),
-      _Feedback.wrong => (Icons.cancel, _wrongColor, ''),
       _Feedback.complete => (Icons.check_circle, _rightColor, 'Line complete'),
       _Feedback.noMoves => (null, dim, 'No book moves from here'),
       null => (null, dim, _yourTurn ? 'Your move' : ''),
@@ -1445,6 +1518,7 @@ class _HomePageState extends State<HomePage> {
         for (final m in _hintMoves) BoardArrow(style: _bookArrow, move: m),
     ];
     Widget board(double size) => Stack(
+      clipBehavior: Clip.none, // the train mode's mark may stick out past the board
       children: [
         Chessboard(
           size: size,
@@ -1457,6 +1531,7 @@ class _HomePageState extends State<HomePage> {
         ),
         // no arrows while replaying
         if (_autoplay == null) BoardArrows(arrows: arrows, size: size, orientation: _orientation),
+        if (_trainMode && _mark != null) _moveMark(_mark!, size),
       ],
     );
     if (coords != Coordinates.outside) return board(width);
@@ -1503,11 +1578,53 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// Train mode: a round badge over the upper right corner of the target
+  /// square of the user's move (as on lichess.org): green with a white tick,
+  /// or red with a white cross. 0.4 of a square across, its centre 0.08 of
+  /// a square in from the square's top and right edges, so it sticks out a
+  /// little past the corner. On the file at the board's right edge it stays
+  /// inside the board: the board is as wide as the screen.
+  Widget _moveMark(({Square square, bool right}) mark, double boardSize) {
+    final square = boardSize / 8;
+    final file = mark.square.value & 7;
+    final rank = mark.square.value >> 3;
+    final white = _orientation == Side.white;
+    final x = (white ? file : 7 - file) * square;
+    final y = (white ? 7 - rank : rank) * square;
+    final badge = square * 0.4;
+    final centre = Offset(x + square - square * 0.08, y + square * 0.08);
+    return Positioned(
+      left: (centre.dx - badge / 2).clamp(0.0, boardSize - badge),
+      top: centre.dy - badge / 2,
+      child: IgnorePointer(
+        child: Container(
+          width: badge,
+          height: badge,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: mark.right ? _rightColor : _wrongColor),
+          child: Icon(
+            mark.right ? Icons.check : Icons.close,
+            size: badge * 0.7,
+            color: const Color(0xFFFFFFFF),
+            semanticLabel: mark.right ? 'Right' : 'Wrong',
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// A book's file name for the status line: without ".bin", at most 8
+  /// characters, longer names cut with "…".
+  static String _shortBookName(String name) {
+    if (name.toLowerCase().endsWith('.bin')) name = name.substring(0, name.length - 4);
+    final chars = name.characters;
+    return chars.length > 8 ? '${chars.take(8)}…' : name;
+  }
+
   /// The top line, a status line of tappable fields: the mode, its symbol
   /// and name (View blue-grey, Build red, Train green; opens the mode
   /// choice), Stockfish's evaluation (engine on; switches it off), and the
-  /// open book on the right ("W_e4.bin (White)"; switches to the other
-  /// side's book). The space between does nothing.
+  /// open book on the right (book symbol, short file name, a white or black
+  /// dot for its side; switches to the other side's book). The space between does nothing.
   Widget _topLine(double height) {
     final evaluation = _engineOn && _autoplay == null ? _evaluation : null;
     final size = height * 0.33;
@@ -1517,7 +1634,7 @@ class _HomePageState extends State<HomePage> {
     Widget field({required Widget child, required VoidCallback onTap, required String tooltip, Color? tint}) => Tooltip(
       message: tooltip,
       child: SizedBox(
-        height: height - 8, // the line's height less its padding: a big target
+        height: height - 8, // the line's height less its padding: 52 / 48 dp, a big target
         child: Material(
           color: (tint ?? Colors.white).withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(8),
@@ -1584,17 +1701,18 @@ class _HomePageState extends State<HomePage> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (target != null) ...[
-                            Icon(Icons.swap_horiz, size: size * 1.2, color: const Color(0x99FFFFFF)),
-                            SizedBox(width: size * 0.3),
-                          ],
+                          Icon(Icons.menu_book, size: size * 1.2, color: const Color(0x99FFFFFF)),
+                          SizedBox(width: size * 0.4),
                           Flexible(
                             child: Text(
-                              '${settings.bookName(book)} (${book.marker})',
-                              style: TextStyle(fontSize: size, color: const Color(0x99FFFFFF)),
+                              _shortBookName(settings.bookName(book) ?? book.marker),
+                              style: TextStyle(fontSize: size, color: const Color(0xCCFFFFFF)),
                               overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
                             ),
                           ),
+                          SizedBox(width: size * 0.5),
+                          _SideDot(side: book, size: size * 0.9),
                         ],
                       ),
                     ),
@@ -1607,12 +1725,19 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateGestureExclusion());
     return PopScope(
-      // Android's back gesture closes the menu or the transposition area first
+      // Android's Back (button or gesture) closes what is open, one step at a
+      // time: a menu page goes back to the main menu, then the menu closes,
+      // then the transposition area. With nothing open, Back leaves the app
+      // (the screen is saved and comes back at the next start). Dialogs and
+      // bottom sheets are routes of their own and close with Back anyway.
       canPop: !_menuOpen && _transpositions == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_menuOpen) {
+        if (_menuOpen && _menuPage != _MenuPage.main) {
+          setState(() => _menuPage = _MenuPage.main);
+        } else if (_menuOpen) {
           _closeMenu();
         } else {
           _closeTranspositions();
@@ -1633,6 +1758,36 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  // --- Android's back gesture over the board ------------------------------
+  //
+  // With gesture navigation a swipe in from the screen's left or right edge
+  // means Back. Dragging a piece from the a- or h-file starts there, so the
+  // lower part of the board's edges is kept for the board: Android allows
+  // at most 200 dp of height per edge. Back still works beside the board
+  // and over its upper part. Nothing is kept while the menu is open.
+
+  static const _ui = MethodChannel('otb/ui');
+  final _boardKey = GlobalKey();
+  List<double> _excluded = const [];
+
+  void _updateGestureExclusion() {
+    if (!mounted) return;
+    final box = _boardKey.currentContext?.findRenderObject() as RenderBox?;
+    var rects = <double>[];
+    if (box != null && box.hasSize && !_menuOpen) {
+      final r = box.localToGlobal(Offset.zero) & box.size;
+      final height = r.height / 2 < 200 ? r.height / 2 : 200.0;
+      const width = 48.0; // wider than the back gesture's edge zone
+      rects = [
+        r.left, r.bottom - height, r.left + width, r.bottom, // left edge
+        r.right - width, r.bottom - height, r.right, r.bottom, // right edge
+      ];
+    }
+    if (listEquals(rects, _excluded)) return;
+    _excluded = rects;
+    _ui.invokeMethod('excludeGestures', rects).catchError((_) => null);
   }
 
   /// On tablets and opened foldables the app keeps a phone's width, centred.
@@ -1682,7 +1837,7 @@ class _HomePageState extends State<HomePage> {
                         transpositionPlies: _autoplay == null && !_trainMode ? _transpositionPlies : const {},
                         onTranspositions: _showTranspositionsAt,
                       ),
-                      _boardWithCoordinates(board),
+                      KeyedSubtree(key: _boardKey, child: _boardWithCoordinates(board)),
                       // the transposition area starts right below the board
                       SizedBox(height: _transpositions == null ? layout.gap : 0),
                       if (_transpositions != null)
@@ -1882,7 +2037,7 @@ enum _Mode {
 }
 
 /// What train mode shows below the board for a moment.
-enum _Feedback { right, wrong, complete, noMoves }
+enum _Feedback { complete, noMoves }
 
 /// The sizes of the rows around the board, from roomy to tight. The board
 /// is always as wide as the screen; on short screens the rows give way.
@@ -1914,7 +2069,7 @@ class _Layout {
 
   /// Most phones, e.g. 20:9 ones with normal display size.
   static const normal = _Layout(
-    status: 52,
+    status: 60,
     notation: 80,
     notationFont: 28,
     gap: 16,
@@ -1927,7 +2082,7 @@ class _Layout {
 
   /// Shorter screens: slimmer rows, smaller type.
   static const compact = _Layout(
-    status: 46,
+    status: 56,
     notation: 56,
     notationFont: 22,
     gap: 6,
@@ -1941,7 +2096,7 @@ class _Layout {
   /// Short screens (16:9 phones, large display size): also without the top
   /// row of buttons.
   static const tight = _Layout(
-    status: 46,
+    status: 56,
     notation: 56,
     notationFont: 22,
     gap: 6,
@@ -1953,4 +2108,27 @@ class _Layout {
   );
 
   static const all = [normal, compact, tight];
+}
+
+/// The side of a book as a filled circle: white or black, with a grey rim
+/// so that the black one shows on the black background.
+class _SideDot extends StatelessWidget {
+  const _SideDot({required this.side, required this.size});
+
+  final BookSide side;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '${side.marker} book',
+    child: Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: side == BookSide.white ? const Color(0xFFFFFFFF) : const Color(0xFF000000),
+        border: Border.all(color: const Color(0xFF9E9E9E), width: 1.5),
+      ),
+    ),
+  );
 }

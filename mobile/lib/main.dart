@@ -26,6 +26,21 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // the screen stays upright when the phone is turned (also set in the manifest)
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  // edge to edge, as Android 15 and later require: the status and navigation
+  // bars stay visible and see-through, the black background runs behind
+  // them, and the SafeArea of each screen keeps the content clear of them.
+  // With three-button navigation Android puts a translucent backing behind
+  // the buttons (contrast enforced).
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Color(0x00000000),
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: Color(0x00000000),
+      systemNavigationBarIconBrightness: Brightness.light,
+      systemNavigationBarContrastEnforced: true,
+    ),
+  );
   final settings = await Settings.load();
   runApp(OtbApp(settings: settings));
 }
