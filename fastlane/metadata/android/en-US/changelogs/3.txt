@@ -1,0 +1,5 @@
+• Android's navigation bar stays visible; the Back button closes menus and panels step by step
+• The app reopens where you left it: line, move, mode and board side
+• Train mode: a green tick or a red cross on the board shows right and wrong moves; a wrong move is taken back
+• Larger fields in the status line; the book shows with its name and a white or black dot
+• Dragging pieces at the board's edge no longer triggers Back

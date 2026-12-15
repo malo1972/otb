@@ -1,0 +1,5 @@
+• Die Navigationsleiste von Android bleibt sichtbar; die Zurück-Taste schliesst Menüs und Bereiche Schritt für Schritt
+• Die App öffnet sich wieder, wo du aufgehört hast: Zugfolge, Zug, Modus und Brettseite
+• Trainingsmodus: ein grünes Häkchen oder ein rotes Kreuz auf dem Brett zeigt richtige und falsche Züge; ein falscher Zug wird zurückgenommen
+• Grössere Felder in der Statuszeile; das Buch erscheint mit Namen und einem weissen oder schwarzen Punkt
+• Figuren am Brettrand ziehen löst nicht mehr Zurück aus
