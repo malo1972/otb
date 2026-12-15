@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import os
 import random
@@ -43,6 +44,7 @@ from otb_core import (  # noqa: E402
     MAX_WEIGHT,
     Book,
     BookEntry,
+    TrainingSession,
     decode_move,
     scan_pgn_players,
 )
@@ -53,7 +55,6 @@ from PyQt6.QtCore import (
     QObject,
     QPoint,
     QPointF,
-    QPropertyAnimation,
     QRectF,
     QSettings,
     QStandardPaths,
@@ -61,7 +62,6 @@ from PyQt6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
-    pyqtProperty,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
@@ -84,6 +84,7 @@ from PyQt6.QtGui import (
     QPolygonF,
     QShortcut,
     QTransform,
+    QImage,
 )
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtSvgWidgets import QSvgWidget
@@ -121,6 +122,9 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QStackedWidget,
+    QGraphicsBlurEffect,
+    QGraphicsScene,
 )
 
 MIN_BOARD_SIZE = 320   # smallest the board will shrink to
@@ -138,12 +142,6 @@ RIGHT_PANEL_WIDTH = 280  # constant width for the nav+list panel
 LINE_PANEL_WIDTH = RIGHT_PANEL_WIDTH  # current-line score sheet + nav buttons, same width as the right panel
 DRAG_THRESHOLD = 6  # px of mouse movement before a press counts as a drag
 
-# Book move under the mouse: a thin, solid yellow arrow. Sizes in squares:
-# the tip stops 0.1 before the target square's center.
-HOVER_ARROW_COLOR = QColor("#ffcc00")
-HOVER_ARROW_WIDTH = 0.1
-HOVER_ARROW_HEAD = 0.375   # length and width of the head
-HOVER_ARROW_MARGIN = 0.1
 # Engine best move, drawn like Lichess' pale blue engine arrow (#003088 at 24%).
 # Sizes in squares: a shaft of 15/512 of the board with round ends, a head 4
 # shaft widths wide and 3 long, the shaft stopping 10/64 before the target
@@ -386,250 +384,86 @@ def _make_engine_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) ->
     return QIcon(result)
 
 
-class ToggleSwitch(QAbstractButton):
-    """A real sliding toggle switch: grey track/knob when off, green track
-    with the knob animated to the right when on. Qt's QSS has no distinct
-    'knob' subcontrol for QCheckBox, so this is custom-painted rather than
-    style-sheet based."""
-
-    TRACK_OFF_COLOR = QColor("#bbbbbb")
-    TRACK_ON_COLOR = QColor("#4cd964")
-    BORDER_COLOR = QColor("#999999")
-    KNOB_COLOR = QColor("#ffffff")
-    SYMBOL_OFF_COLOR = QColor("#999999")  # grey X
-    SYMBOL_ON_COLOR = QColor("#4cd964")   # green check
-
-    # Emitted instead of toggling while the switch is unavailable. Not done
-    # via setEnabled(False): a disabled widget gets no clicks, so it could
-    # not explain why it can't be switched on.
-    unavailableClicked = pyqtSignal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(58, 32)
-        self.unavailable = False
-
-        self._knob_pos = 0.0  # 0.0 = left/off, 1.0 = right/on
-        self._hovered = False
-        self._animation = QPropertyAnimation(self, b"knobPos", self)
-        self._animation.setDuration(150)
-        self._animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self.toggled.connect(self._animate_to_state)
-
-    def set_unavailable(self, unavailable: bool):
-        self.unavailable = unavailable
-        self.setCursor(Qt.CursorShape.ArrowCursor if unavailable else Qt.CursorShape.PointingHandCursor)
-        self.update()
-
-    def mousePressEvent(self, event):
-        if self.unavailable:
-            event.accept()  # swallow; the release reports it
-            return
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event):
-        if self.unavailable:
-            if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-                self.unavailableClicked.emit()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def _animate_to_state(self, checked: bool):
-        self._animation.stop()
-        self._animation.setStartValue(self._knob_pos)
-        self._animation.setEndValue(1.0 if checked else 0.0)
-        self._animation.start()
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def _get_knob_pos(self) -> float:
-        return self._knob_pos
-
-    def _set_knob_pos(self, value: float):
-        self._knob_pos = value
-        self.update()
-
-    knobPos = pyqtProperty(float, _get_knob_pos, _set_knob_pos)
-
-    @staticmethod
-    def _blend(c1: QColor, c2: QColor, t: float) -> QColor:
-        t = max(0.0, min(1.0, t))
-        return QColor(
-            int(c1.red() + (c2.red() - c1.red()) * t),
-            int(c1.green() + (c2.green() - c1.green()) * t),
-            int(c1.blue() + (c2.blue() - c1.blue()) * t),
-        )
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self.unavailable:
-            painter.setOpacity(0.4)  # looks disabled, but still gets clicks/tooltips
-
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        radius = rect.height() / 2
-
-        hovered = self._hovered and not self.unavailable
-        track_off = self.TRACK_OFF_COLOR.darker(120) if hovered else self.TRACK_OFF_COLOR
-        painter.setPen(self.BORDER_COLOR)
-        painter.setBrush(self._blend(track_off, self.TRACK_ON_COLOR, self._knob_pos))
-        painter.drawRoundedRect(rect, radius, radius)
-
-        knob_diameter = rect.height() - 4
-        travel = rect.width() - knob_diameter - 4
-        knob_x = rect.left() + 2 + self._knob_pos * travel
-        knob_y = rect.top() + 2
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self.KNOB_COLOR)
-        painter.drawEllipse(QRectF(knob_x, knob_y, knob_diameter, knob_diameter))
-
-        center_x = knob_x + knob_diameter / 2
-        center_y = knob_y + knob_diameter / 2
-        symbol_size = knob_diameter * 0.5
-        pen_width = max(1.5, knob_diameter * 0.14)
-
-        if self._knob_pos < 1.0:
-            color = QColor(self.SYMBOL_OFF_COLOR)
-            color.setAlpha(int(255 * (1.0 - self._knob_pos)))
-            painter.setPen(QPen(color, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            half = symbol_size / 2
-            painter.drawLine(
-                QPointF(center_x - half, center_y - half), QPointF(center_x + half, center_y + half)
-            )
-            painter.drawLine(
-                QPointF(center_x - half, center_y + half), QPointF(center_x + half, center_y - half)
-            )
-
-        if self._knob_pos > 0.0:
-            color = QColor(self.SYMBOL_ON_COLOR)
-            color.setAlpha(int(255 * self._knob_pos))
-            pen = QPen(color, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            path = QPainterPath()
-            path.moveTo(center_x - symbol_size * 0.45, center_y + symbol_size * 0.05)
-            path.lineTo(center_x - symbol_size * 0.1, center_y + symbol_size * 0.4)
-            path.lineTo(center_x + symbol_size * 0.45, center_y - symbol_size * 0.35)
-            painter.drawPath(path)
+# The symbols of the Android app, taken from Google's Material Icons
+# (Apache License 2.0) as outlines in a 24 x 24 box, so that no icon font
+# has to be shipped: the modes, the book, the train mode's marks and hint.
+ICON_PATHS = {
+    "view": "M12.00,6.00 C15.80,6.00 19.17,8.11 20.81,11.48 C19.17,14.86 15.80,17.02 12.00,17.02 C8.20,17.02 4.83,14.86 3.19,11.48 C4.83,8.11 8.20,6.00 12.00,6.00 M12.00,3.98 C6.98,3.98 2.72,7.12 0.98,11.48 C2.72,15.89 6.98,18.98 12.00,18.98 C17.02,18.98 21.28,15.89 23.02,11.48 C21.28,7.12 17.02,3.98 12.00,3.98 M12.00,9.00 C13.36,9.00 14.48,10.12 14.48,11.48 C14.48,12.89 13.36,14.02 12.00,14.02 C10.64,14.02 9.52,12.89 9.52,11.48 C9.52,10.12 10.64,9.00 12.00,9.00 M12.00,6.98 C9.52,6.98 7.50,9.00 7.50,11.48 C7.50,13.97 9.52,15.98 12.00,15.98 C14.48,15.98 16.50,13.97 16.50,11.48 C16.50,9.00 14.48,6.98 12.00,6.98",
+    "build": "M13.78,15.19 L15.89,13.03 L21.89,19.03 L19.78,21.19 L13.78,15.19 M17.48,9.98 C19.45,9.98 21.00,8.44 21.00,6.52 C21.00,5.91 20.86,5.39 20.58,4.92 L17.91,7.59 L16.41,6.09 L19.08,3.42 C18.61,3.14 18.09,3.00 17.48,3.00 C15.56,3.00 14.02,4.55 14.02,6.52 C14.02,6.89 14.06,7.31 14.20,7.64 L12.38,9.52 L10.59,7.73 L11.30,7.03 L9.89,5.62 L12.00,3.47 C10.83,2.30 8.95,2.30 7.78,3.47 L4.22,7.03 L5.62,8.44 L2.81,8.44 L2.11,9.14 L5.62,12.70 L6.33,12.00 L6.33,9.14 L7.78,10.55 L8.48,9.84 L10.27,11.62 L2.86,19.03 L4.97,21.14 L16.36,9.80 C16.69,9.94 17.11,9.98 17.48,9.98",
+    "train": "M20.58,14.86 L21.98,13.45 L20.58,12.00 L17.02,15.56 L8.44,6.98 L12.00,3.42 L10.55,2.02 L9.14,3.42 L7.69,2.02 L5.58,4.12 L4.12,2.72 L2.72,4.12 L4.12,5.58 L2.02,7.69 L3.42,9.14 L2.02,10.55 L3.42,12.00 L6.98,8.44 L15.56,17.02 L12.00,20.58 L13.45,21.98 L14.86,20.58 L16.31,21.98 L18.42,19.88 L19.88,21.28 L21.28,19.88 L19.88,18.42 L21.98,16.31 L20.58,14.86",
+    "book": "M21.00,5.02 C19.88,4.64 18.66,4.50 17.48,4.50 C15.56,4.50 13.45,4.92 12.00,6.00 C10.55,4.92 8.44,4.50 6.52,4.50 C4.55,4.50 2.44,4.92 0.98,6.00 L0.98,20.67 C0.98,20.91 1.27,21.14 1.50,21.14 C1.59,21.14 1.64,21.09 1.73,21.09 C3.09,20.44 5.06,20.02 6.52,20.02 C8.44,20.02 10.55,20.39 12.00,21.52 C13.36,20.67 15.80,20.02 17.48,20.02 C19.17,20.02 20.86,20.30 22.27,21.05 C22.36,21.09 22.41,21.09 22.50,21.09 C22.73,21.09 23.02,20.86 23.02,20.58 L23.02,6.00 C22.41,5.53 21.75,5.25 21.00,5.02 M21.00,18.52 C19.92,18.14 18.70,18.00 17.48,18.00 C15.80,18.00 13.36,18.66 12.00,19.50 L12.00,8.02 C13.36,7.17 15.80,6.52 17.48,6.52 C18.70,6.52 19.92,6.66 21.00,6.98 L21.00,18.52 M17.48,10.50 C18.38,10.50 19.22,10.59 20.02,10.78 L20.02,9.23 C19.22,9.09 18.38,9.00 17.48,9.00 C15.80,9.00 14.25,9.28 12.98,9.84 L12.98,11.48 C14.11,10.83 15.70,10.50 17.48,10.50 M12.98,12.47 L12.98,14.16 C14.11,13.50 15.70,13.17 17.48,13.17 C18.38,13.17 19.22,13.27 20.02,13.41 L20.02,11.91 C19.22,11.77 18.38,11.67 17.48,11.67 C15.80,11.67 14.25,11.95 12.98,12.47 M17.48,14.34 C15.80,14.34 14.25,14.62 12.98,15.14 L12.98,16.83 C14.11,16.17 15.70,15.84 17.48,15.84 C18.38,15.84 19.22,15.94 20.02,16.08 L20.02,14.58 C19.22,14.39 18.38,14.34 17.48,14.34",
+    "check": "M9.00,16.17 L4.83,12.00 L3.42,13.41 L9.00,18.98 L21.00,6.98 L19.59,5.58 L9.00,16.17",
+    "cross": "M18.98,6.42 L17.58,5.02 L12.00,10.59 L6.42,5.02 L5.02,6.42 L10.59,12.00 L5.02,17.58 L6.42,18.98 L12.00,13.41 L17.58,18.98 L18.98,17.58 L13.41,12.00 L18.98,6.42",
+    "hint": "M11.06,12.84 C11.86,11.44 13.31,10.64 14.20,9.42 C15.09,8.11 14.58,5.72 12.00,5.72 C10.31,5.72 9.47,6.98 9.14,8.06 L6.56,6.94 C7.27,4.83 9.19,3.00 12.00,3.00 C14.34,3.00 15.94,4.08 16.78,5.39 C17.48,6.56 17.86,8.72 16.78,10.31 C15.61,12.09 14.44,12.61 13.83,13.78 C13.59,14.20 13.50,14.53 13.50,15.98 L10.59,15.98 C10.59,15.23 10.45,13.97 11.06,12.84 M14.02,20.02 C14.02,21.09 13.08,21.98 12.00,21.98 C10.92,21.98 9.98,21.09 9.98,20.02 C9.98,18.89 10.92,18.00 12.00,18.00 C13.08,18.00 14.02,18.89 14.02,20.02",
+}
+_icon_path_cache: dict[str, QPainterPath] = {}
 
 
-class ModeSwitch(QAbstractButton):
-    """Wide View/Build switch: grey track (inactive background); the
-    knob itself is the colored element, sliding between green (View,
-    the default) and red (Build). Both labels are always visible, with
-    only font weight (bold vs light) distinguishing the selected side,
-    per spec. Sized to fill whatever width its layout slot gives it (see
-    MainWindow: it spans the same two grid columns as the start/back
-    buttons), not a fixed pixel width."""
-
-    TRACK_COLOR = QColor("#bbbbbb")       # grey: inactive background
-    KNOB_OFF_COLOR = QColor("#40a040")    # green: View
-    KNOB_ON_COLOR = QColor("#a04040")     # red: Build
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setCheckable(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        self._knob_pos = 0.0  # 0.0 = left/View, 1.0 = right/Build
-        self._hovered = False
-        self._animation = QPropertyAnimation(self, b"knobPos", self)
-        self._animation.setDuration(150)
-        self._animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self.toggled.connect(self._animate_to_state)
-
-    def _animate_to_state(self, checked: bool):
-        self._animation.stop()
-        self._animation.setStartValue(self._knob_pos)
-        self._animation.setEndValue(1.0 if checked else 0.0)
-        self._animation.start()
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def _get_knob_pos(self) -> float:
-        return self._knob_pos
-
-    def _set_knob_pos(self, value: float):
-        self._knob_pos = value
-        self.update()
-
-    knobPos = pyqtProperty(float, _get_knob_pos, _set_knob_pos)
-
-    @staticmethod
-    def _blend(c1: QColor, c2: QColor, t: float) -> QColor:
-        t = max(0.0, min(1.0, t))
-        return QColor(
-            int(c1.red() + (c2.red() - c1.red()) * t),
-            int(c1.green() + (c2.green() - c1.green()) * t),
-            int(c1.blue() + (c2.blue() - c1.blue()) * t),
-        )
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        radius = rect.height() / 2
-
-        track_color = self.TRACK_COLOR.darker(120) if self._hovered else self.TRACK_COLOR
-        painter.setPen(track_color.darker(115))
-        painter.setBrush(track_color)
-        painter.drawRoundedRect(rect, radius, radius)
-
-        half_w = rect.width() / 2
-        margin = 3.0
-        knob_rect = QRectF(
-            rect.left() + margin + self._knob_pos * half_w,
-            rect.top() + margin,
-            half_w - 2 * margin,
-            rect.height() - 2 * margin,
-        )
-        knob_color = self._blend(self.KNOB_OFF_COLOR, self.KNOB_ON_COLOR, self._knob_pos)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(knob_color)
-        painter.drawRoundedRect(knob_rect, knob_rect.height() / 2, knob_rect.height() / 2)
-
-        bold_font = QFont(self.font())
-        bold_font.setPixelSize(NAV_ICON_SIZE)
-        bold_font.setBold(True)
-        light_font = QFont(self.font())
-        light_font.setPixelSize(NAV_ICON_SIZE)
-        light_font.setBold(False)
-        light_font.setWeight(QFont.Weight.Light)
-
-        view_rect = QRectF(rect.left(), rect.top(), half_w, rect.height())
-        build_rect = QRectF(rect.left() + half_w, rect.top(), half_w, rect.height())
-        view_selected = self._knob_pos < 0.5
-
-        painter.setPen(_icon_color())
-        painter.setFont(bold_font if view_selected else light_font)
-        painter.drawText(view_rect, Qt.AlignmentFlag.AlignCenter, "View")
-        painter.setFont(light_font if view_selected else bold_font)
-        painter.drawText(build_rect, Qt.AlignmentFlag.AlignCenter, "Build")
+def _icon_path(name: str) -> QPainterPath:
+    """ICON_PATHS[name] as a path in the 24 x 24 box."""
+    path = _icon_path_cache.get(name)
+    if path is None:
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        for op, numbers in re.findall(r"([MLC])([^MLC]*)", ICON_PATHS[name]):
+            v = [float(n) for n in re.split(r"[ ,]+", numbers.strip())]
+            if op == "M":
+                path.moveTo(v[0], v[1])
+            elif op == "L":
+                path.lineTo(v[0], v[1])
+            else:
+                path.cubicTo(v[0], v[1], v[2], v[3], v[4], v[5])
+        _icon_path_cache[name] = path
+    return path
 
 
-# Mode board color schemes: {"square light": ..., "square dark": ...}
+def _paint_icon(painter: QPainter, name: str, rect: QRectF, color: QColor):
+    """Paints an ICON_PATHS symbol filling the square rect."""
+    painter.save()
+    painter.translate(rect.topLeft())
+    painter.scale(rect.width() / 24, rect.height() / 24)
+    painter.fillPath(_icon_path(name), color)
+    painter.restore()
+
+
+def _material_icon(name: str, color: QColor, size: int = 24) -> QIcon:
+    """An ICON_PATHS symbol as a QIcon (menus, buttons), sharp on HiDPI."""
+    ratio = 2
+    pixmap = QPixmap(size * ratio, size * ratio)
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _paint_icon(painter, name, QRectF(0, 0, size, size), color)
+    painter.end()
+    return QIcon(pixmap)
+
+
+# The three modes, as in the Android app: menu text, symbol, description,
+# and the text color on a dark and on a light window background.
+MODES = {
+    "VIEW": ("View", "view", "Explore the book, moves are not saved", "#8da7b1", "#4f6e7a"),
+    "BUILD": ("Build", "build", "Every move you play is saved to the book", "#e06060", "#b83232"),
+    "TRAIN": ("Train", "train", "Play your book moves from memory", "#8cc060", "#3f7f1e"),
+}
+RIGHT_COLOR = QColor("#5cc05c")  # train mode: a right move's tick
+WRONG_COLOR = QColor("#e05555")  # train mode: a wrong move's cross
+
+
+def _is_dark(widget: QWidget) -> bool:
+    return widget.palette().color(QPalette.ColorRole.Window).lightness() < 128
+
+
+def _mode_color(mode: str, widget: QWidget) -> QColor:
+    """The mode's color, readable on the widget's background."""
+    return QColor(MODES[mode][3] if _is_dark(widget) else MODES[mode][4])
+
+
+# Mode board color schemes: {"square light": ..., "square dark": ...}, as in
+# the Android app: View Lichess' blue-grey, Build light red, Train green-grey
 BOARD_COLORS = {
-    "BUILD": {"square light": "#f2a4a4", "square dark": "#a04040"},    # light / dark red
+    "BUILD": {"square light": "#f6c4c4", "square dark": "#c86a6a"},
+    "TRAIN": {"square light": "#dee4de", "square dark": "#8fa48c"},
     # Lichess' blue-grey board; the previous move is its translucent
     # yellow-green (rgba(155, 199, 0, 0.41)) laid over the square color
     "VIEW": {
@@ -814,8 +648,10 @@ class BoardWidget(QWidget):
         self.get_mode = get_mode
         self.on_move = on_move
 
-        self.hover_arrow: tuple[int, int] | None = None
+        self.hover_arrow: tuple[int, int] | None = None  # the book move under the mouse
         self.engine_arrow: tuple[int, int] | None = None
+        self.hint_arrows: list[tuple[int, int]] = []  # train mode's hint: the user's book moves
+        self.mark: tuple[int, bool] | None = None  # train mode: (target square, right)
         self.orientation: bool = chess.WHITE
 
         self.selected: int | None = None
@@ -864,6 +700,14 @@ class BoardWidget(QWidget):
             return
         self.engine_arrow = arrow
         self.redraw()
+
+    def set_hint_arrows(self, arrows: list[tuple[int, int]]):
+        self.hint_arrows = arrows
+        self.update()
+
+    def set_mark(self, mark: tuple[int, bool] | None):
+        self.mark = mark
+        self.update()
 
     def flip(self):
         self.orientation = not self.orientation
@@ -976,26 +820,28 @@ class BoardWidget(QWidget):
         # united, so that a translucent color isn't doubled where shaft and head overlap
         painter.fillPath(stroker.createStroke(shaft).united(head), color)
 
-    def _paint_hover_arrow(self, painter: QPainter):
-        side = self.board_rect().width() / 8.0
-        start, end = (
-            self._square_rect(chess.square_file(square), chess.square_rank(square)).center()
-            for square in self.hover_arrow
+    def _paint_mark(self, painter: QPainter):
+        """Train mode: a round badge over the upper right corner of the
+        target square of the user's move, as on Lichess: green with a white
+        tick (right) or red with a white cross (wrong). 0.4 of a square
+        across, its centre 0.08 of a square in from the square's top and
+        right edges; on the board's right-hand file it stays inside the board."""
+        square, right = self.mark
+        rect = self._square_rect(chess.square_file(square), chess.square_rank(square))
+        side = rect.width()
+        badge = side * 0.4
+        left = min(rect.right() - side * 0.08 - badge / 2, self.board_rect().right() - badge)
+        circle = QRectF(left, rect.top() + side * 0.08 - badge / 2, badge, badge)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(RIGHT_COLOR if right else WRONG_COLOR)
+        painter.drawEllipse(circle)
+        symbol = badge * 0.7
+        _paint_icon(
+            painter,
+            "check" if right else "cross",
+            QRectF(circle.center().x() - symbol / 2, circle.center().y() - symbol / 2, symbol, symbol),
+            QColor("#ffffff"),
         )
-        length = math.hypot(end.x() - start.x(), end.y() - start.y())
-        if length == 0:
-            return
-        along = QPointF((end.x() - start.x()) / length, (end.y() - start.y()) / length)
-        across = QPointF(-along.y(), along.x())
-        tip = end - along * (side * HOVER_ARROW_MARGIN)
-        base = tip - along * (side * HOVER_ARROW_HEAD)
-        painter.setPen(QPen(HOVER_ARROW_COLOR, side * HOVER_ARROW_WIDTH, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
-        painter.drawLine(start, base)
-        half = across * (side * HOVER_ARROW_HEAD / 2)
-        head = QPainterPath()
-        head.addPolygon(QPolygonF([tip, base + half, base - half]))
-        head.closeSubpath()
-        painter.fillPath(head, HOVER_ARROW_COLOR)
 
     def _paint_user_shapes(self, painter: QPainter):
         side = self.board_rect().width() / 8.0
@@ -1128,12 +974,13 @@ class BoardWidget(QWidget):
             else:
                 mark.addEllipse(rect.center(), side * TARGET_DOT_RADIUS, side * TARGET_DOT_RADIUS)
             painter.fillPath(mark, TARGET_CAPTURE_COLOR if is_capture else TARGET_MARK_COLOR)
-        # the thin hover arrow goes on top, so both stay visible when the
+        # the book move arrows (Lichess green, as in the Android app) go on
+        # top of the wide blue engine arrow, so both stay visible when the
         # hovered book move is the engine's move
         if self.engine_arrow is not None:
             self._paint_arrow(painter, self.engine_arrow, ENGINE_ARROW_COLOR, ENGINE_ARROW_WIDTH)
-        if self.hover_arrow is not None:
-            self._paint_hover_arrow(painter)
+        for arrow in ([self.hover_arrow] if self.hover_arrow is not None else []) + self.hint_arrows:
+            self._paint_arrow(painter, arrow, USER_SHAPE_COLOR, USER_ARROW_WIDTH)
         self._paint_user_shapes(painter)
         t = self._glide_progress
         for piece, origin, target in self._gliding:
@@ -1144,6 +991,8 @@ class BoardWidget(QWidget):
             file = chess.square_file(origin) + (chess.square_file(target) - chess.square_file(origin)) * t
             rank = chess.square_rank(origin) + (chess.square_rank(target) - chess.square_rank(origin)) * t
             renderer.render(painter, self._square_rect(file, rank))
+        if self.mark is not None:
+            self._paint_mark(painter)
 
     def resizeEvent(self, event):
         self.update()
@@ -1445,6 +1294,10 @@ def _draw_transposition_mark(painter, x: float, center_y: float, size: float):
     painter.restore()
 
 
+MASTERY_ROLE = Qt.ItemDataRole.UserRole + 1  # book list: the move's mastery 0-10, or None
+MASTERY_COLOR = QColor("#5cc05c")  # as the Android app's mastery bar
+
+
 class MoveItemDelegate(QStyledItemDelegate):
     """Paints the hover background, the row separator and
     the text by hand. The text starts at list_widget.text_indent_fn() px,
@@ -1478,7 +1331,26 @@ class MoveItemDelegate(QStyledItemDelegate):
         painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
         painter.restore()
         indent_fn = self.list_widget.text_indent_fn
-        _draw_item_text(painter, opt, index, indent_fn() if indent_fn else 4, text)
+        indent = indent_fn() if indent_fn else 4
+        _draw_item_text(painter, opt, index, indent, text)
+        mastery = index.data(MASTERY_ROLE)
+        if mastery is not None:
+            # how well the user knows the move, as in the Android app: a thin
+            # bar under the move, green for what is known
+            metrics = QFontMetricsF(opt.font)
+            san = text.split(" ")[0]
+            bar = QRectF(opt.rect.left() + indent, opt.rect.bottom() - 7, metrics.horizontalAdvance(san), 4)
+            track = QColor(opt.palette.color(QPalette.ColorRole.Text))
+            track.setAlphaF(0.2)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(track)
+            painter.drawRoundedRect(bar, 2, 2)
+            if mastery > 0:
+                painter.setBrush(MASTERY_COLOR)
+                painter.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * mastery / 10, bar.height()), 2, 2)
+            painter.restore()
 
 
 class HoverListWidget(QListWidget):
@@ -2278,23 +2150,237 @@ class LineTable(QTableWidget):
 # Main window
 # --------------------------------------------------------------------------
 
+class StatusField(QAbstractButton):
+    """A field of the status bar, as in the Android app's status line: a
+    rounded area with a faint background (stronger under the mouse) that
+    shows it can be clicked, holding a symbol, a text and, for the book,
+    a white or black dot for its side."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.icon_name: str | None = None
+        self.color: QColor | None = None  # text and symbol; None: the window's text color
+        self.tint: QColor | None = None  # background; None: the window's text color
+        self.bold = False
+        self.dot: str | None = None  # "White" / "Black"
+        self._hover = False
+
+    def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
+                    tint: QColor | None = None, bold: bool = False, dot: str | None = None):
+        self.setText(text)
+        self.icon_name, self.color, self.tint, self.bold, self.dot = icon_name, color, tint, bold, dot
+        self.updateGeometry()
+        self.update()
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        font.setBold(self.bold)
+        return font
+
+    def sizeHint(self):
+        metrics = QFontMetricsF(self._font())
+        icon = metrics.height() * 1.25
+        pad = metrics.height() * 0.7
+        width = pad * 2 + metrics.horizontalAdvance(self.text())
+        if self.icon_name:
+            width += icon + metrics.height() * 0.4
+        if self.dot:
+            width += metrics.height() * 0.5 + metrics.height() * 0.85
+        return QSize(math.ceil(width), math.ceil(metrics.height() * 2.0))
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        text_color = self.palette().color(QPalette.ColorRole.WindowText)
+        color = self.color or text_color
+        tint = QColor(self.tint or text_color)
+        tint.setAlphaF(0.22 if self._hover else 0.12)
+        rect = QRectF(self.rect()).adjusted(1, 2, -1, -2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(tint)
+        painter.drawRoundedRect(rect, 6, 6)
+        font = self._font()
+        metrics = QFontMetricsF(font)
+        x = rect.left() + metrics.height() * 0.7
+        mid = rect.center().y()
+        if self.icon_name:
+            icon = metrics.height() * 1.25
+            _paint_icon(painter, self.icon_name, QRectF(x, mid - icon / 2, icon, icon), color)
+            x += icon + metrics.height() * 0.4
+        painter.setFont(font)
+        painter.setPen(color)
+        width = metrics.horizontalAdvance(self.text())
+        painter.drawText(QRectF(x, rect.top(), width + 1, rect.height()), Qt.AlignmentFlag.AlignVCenter, self.text())
+        x += width
+        if self.dot:
+            x += metrics.height() * 0.5
+            size = metrics.height() * 0.85
+            painter.setPen(QPen(QColor("#9e9e9e"), 1.5))
+            painter.setBrush(QColor("#ffffff") if self.dot == "White" else QColor("#000000"))
+            painter.drawEllipse(QRectF(x, mid - size / 2, size, size))
+
+
+GLOW_SCALE = 1.5  # a glowing icon's size: the symbol plus room for the glow (see _glowing_icon)
+LIME = QColor("#d1fe17")  # Gambit Gear's lime: what is switched on, as in the Android app
+
+
+def _glowing_icon(make_icon, size: int) -> QIcon:
+    """A symbol switched on, as in the Android app: lime, with a soft lime
+    glow around it (two blurred copies under the sharp one). make_icon(size,
+    color) -> QIcon. The icon is GLOW_SCALE times `size`: the glow needs room."""
+    ratio = 2
+    margin = size // 4
+    full = size + 2 * margin
+    # made at device size, all drawing below is in device pixels
+    sharp = make_icon(size * ratio, LIME).pixmap(QSize(size * ratio, size * ratio), 1.0)
+    sharp.setDevicePixelRatio(1)
+    if sharp.width() != size * ratio:
+        sharp = sharp.scaled(size * ratio, size * ratio, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+    image = QImage(full * ratio, full * ratio, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    for radius, opacity in ((6, 0.6), (2, 0.9)):
+        scene = QGraphicsScene()
+        item = scene.addPixmap(sharp)
+        blur = QGraphicsBlurEffect()
+        blur.setBlurRadius(radius * ratio * 2)
+        item.setGraphicsEffect(blur)
+        item.setOffset(margin * ratio, margin * ratio)
+        painter.setOpacity(opacity)
+        scene.render(painter, QRectF(0, 0, full * ratio, full * ratio), QRectF(0, 0, full * ratio, full * ratio))
+    painter.setOpacity(1.0)
+    painter.drawPixmap(margin * ratio, margin * ratio, sharp)
+    painter.end()
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(ratio)
+    return QIcon(pixmap)
+
+
+class IconField(StatusField):
+    """A status bar field holding only a symbol (board flip, engine).
+    make_icon(size, color) -> QIcon."""
+
+    def __init__(self, make_icon, parent=None):
+        super().__init__(parent)
+        self.make_icon = make_icon
+
+    def _icon_size(self) -> int:
+        return round(QFontMetricsF(self._font()).height() * 1.35)
+
+    def sizeHint(self):
+        height = super().sizeHint().height()
+        return QSize(round(self._icon_size() * 1.3 + height * 0.5), height)
+
+    def _icon(self, size: int) -> QIcon:
+        color = self.palette().color(QPalette.ColorRole.WindowText)
+        if not self.isEnabled():
+            color.setAlphaF(0.35)
+        return self.make_icon(size, color)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tint = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+        tint.setAlphaF(0.22 if self._hover and self.isEnabled() else 0.12)
+        rect = QRectF(self.rect()).adjusted(1, 2, -1, -2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(tint)
+        painter.drawRoundedRect(rect, 6, 6)
+        size = self._icon_size()
+        glowing = isinstance(self, EngineButton) and self.isChecked()
+        shown = round(size * GLOW_SCALE) if glowing else size  # the glow's room around the symbol
+        pixmap = self._icon(size).pixmap(QSize(shown, shown), self.devicePixelRatioF())
+        painter.drawPixmap(
+            QRectF(rect.center().x() - shown / 2, rect.center().y() - shown / 2, shown, shown),
+            pixmap,
+            QRectF(pixmap.rect()),
+        )
+
+
+class EngineButton(IconField):
+    """The engine in the status bar: a click switches it on or off. On, the
+    symbol is lime and glows, as in the Android app.
+
+    unavailableClicked is emitted instead of switching while no engine is
+    there. Not done via setEnabled(False): a disabled widget gets no
+    clicks, so it could not explain why the engine can't be switched on."""
+
+    unavailableClicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(lambda size, color: _make_engine_icon(size, color), parent)
+        self.setCheckable(True)
+        self.unavailable = False
+        self.toggled.connect(self.update)
+
+    def set_unavailable(self, unavailable: bool):
+        self.unavailable = unavailable
+        self.setCursor(Qt.CursorShape.ArrowCursor if unavailable else Qt.CursorShape.PointingHandCursor)
+        self.update()
+
+    def _icon(self, size: int) -> QIcon:
+        if self.isChecked():
+            return _glowing_icon(self.make_icon, size)
+        return super()._icon(size)
+
+    def mousePressEvent(self, event):
+        if self.unavailable:
+            event.accept()  # swallow; the release reports it
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.unavailable:
+            if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+                self.unavailableClicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+def _short_book_name(path: str) -> str:
+    """A book's file name for the status bar, as in the Android app: without
+    ".bin", at most 8 characters, longer names cut with "…"."""
+    name = os.path.basename(path)
+    if name.lower().endswith(".bin"):
+        name = name[:-4]
+    return name if len(name) <= 8 else name[:8] + "…"
+
+
 class MainWindow(QMainWindow):
     def __init__(self, book_path: str | None):
         super().__init__()
 
-        if not book_path:
-            stored_path = _settings().value("book_path", type=str)
-            if stored_path and os.path.exists(stored_path):
-                book_path = stored_path
-            else:
-                book_path = _default_book_path()
         self.book: Book  # set by _load_book; all book logic lives in otb_core
+        # Two books, as in the Android app: one for White, one for Black
+        # (settings white_book / black_book); book_side is the open one.
         self._autoplay_timer = QTimer(self)  # "Autoplay from here" in the line's context menu
         speed = _settings().value("play_speed", DEFAULT_PLAY_SPEED, type=str)
         self.play_speed = speed if speed in PLAY_SPEEDS_MS else DEFAULT_PLAY_SPEED
         self._autoplay_timer.setInterval(PLAY_SPEEDS_MS[self.play_speed])
         self._autoplay_timer.timeout.connect(self._autoplay_step)
-        self._load_book(book_path)
+        self.book_side = "White"
+        if book_path:
+            # given on the command line: opened for the side of its color
+            # marker, without changing the stored books
+            self._load_book(book_path)
+            self.book_side = "Black" if self.book.color == "Black" else "White"
+        else:
+            self._open_stored_book()
         self.setWindowTitle("Opening Tree Builder")
 
         self.game_moves: list[chess.Move] = []
@@ -2302,6 +2388,13 @@ class MainWindow(QMainWindow):
         self.board = chess.Board()
 
         self.mode = "VIEW"
+        # train mode (see _start_training)
+        self.training: TrainingSession | None = None
+        self._train_run = 0  # timers of an older training run are dropped
+        self._train_start = 0  # ply where the training started
+        self._your_turn = False
+        self._train_busy = False  # a move is being shown; the board takes none meanwhile
+        self._hint_moves: list[chess.Move] = []
 
         self.engine_worker: EngineWorker | None = None
         self.engine_active = False
@@ -2347,32 +2440,16 @@ class MainWindow(QMainWindow):
         self.btn_end.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_end.setToolTip("Go to end (End)")
 
-        self.btn_flip = MetalButton()
-        self.btn_flip.setIcon(_make_flip_icon(color=NAV_BUTTON_ICON_COLOR))
-        self.btn_flip.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
-        self.btn_flip.setToolTip("Flip board (F)")
-
-        for btn in (self.btn_start, self.btn_back, self.btn_forward, self.btn_end, self.btn_flip):
+        for btn in (self.btn_start, self.btn_back, self.btn_forward, self.btn_end):
             btn.setStyleSheet(NAV_BUTTON_STYLE)
             # no keyboard focus: avoids the dotted focus frame some styles
             # (Windows) draw; the keys work through window-wide shortcuts
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        self.engine_label = QLabel()
-        self.engine_toggle = ToggleSwitch()
-        # no keyboard focus: Space on a focused switch would toggle it past
-        # the "no engine" check; E is the keyboard shortcut instead
-        self.engine_toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.mode_switch = ModeSwitch()
-        self.mode_switch.setToolTip("View / Build mode")
-
-        nav_button_height = self.btn_start.sizeHint().height()
-        self.mode_switch.setFixedHeight(nav_button_height)
-        engine_size = int(nav_button_height * 0.8)  # scaled down to 80% of the button height
-        self.engine_toggle.setFixedSize(int(engine_size * 1.9), engine_size)
-        self.engine_label.setPixmap(_make_engine_icon(engine_size).pixmap(engine_size, engine_size))
-        # self.mode == "VIEW" is the default; knob starts unchecked/left (green)
+        # engine and board flip: symbols in the status bar (see below)
+        self.engine_toggle = EngineButton()
+        self.btn_flip = IconField(lambda size, color: _make_flip_icon(size, color))
+        self.btn_flip.setToolTip("Flip board (F)")
 
         self.btn_start.clicked.connect(self.goto_start)
         self.btn_back.clicked.connect(self.step_back)
@@ -2381,74 +2458,59 @@ class MainWindow(QMainWindow):
         self.btn_flip.clicked.connect(self.board_widget.flip)
         self.engine_toggle.toggled.connect(self._on_engine_toggle_changed)
         self.engine_toggle.unavailableClicked.connect(self._explain_no_engine)
-        self.mode_switch.toggled.connect(lambda checked: self._set_mode("BUILD" if checked else "VIEW"))
 
-        nav_grid = QGridLayout()
-        nav_grid.setHorizontalSpacing(6)
-        nav_grid.setVerticalSpacing(6)
-        # spans both columns, so it's exactly as wide as start+back combined
-        nav_grid.addWidget(self.mode_switch, 0, 0, 1, 2)
-        nav_grid.addWidget(self.btn_flip, 1, 0)
-        engine_group = QHBoxLayout()
-        engine_group.addStretch()  # icon centered in the free space left of the toggle
-        engine_group.addWidget(self.engine_label)
-        engine_group.addStretch()  # switch stays pinned right
-        engine_group.addWidget(self.engine_toggle)
-        nav_grid.addLayout(engine_group, 1, 1, alignment=Qt.AlignmentFlag.AlignVCenter)  # fills width, centered vertically with btn_flip
+        # Train mode: the book moves would give the answers away; in their
+        # place what the training says ("Your move", "Line complete") with
+        # the Hint button (H) right below it
+        self.train_label = QLabel()
+        self.train_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.train_label.setWordWrap(True)
+        train_font = QFont(list_font)
+        train_font.setBold(True)
+        self.train_label.setFont(train_font)
+        self.btn_hint = MetalButton()
+        self.btn_hint.setStyleSheet(NAV_BUTTON_STYLE)
+        self.btn_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_hint.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
+        self.btn_hint.setToolTip("Hint: show your book moves (H)")
+        self.btn_hint.clicked.connect(self._toggle_hint)
+        self._show_hint_lit(False)
+        train_panel = QVBoxLayout()
+        train_panel.addStretch()
+        train_panel.addWidget(self.train_label)
+        train_panel.addSpacing(8)
+        train_panel.addWidget(self.btn_hint)
+        train_panel.addStretch()
+        train_widget = QWidget()
+        train_widget.setLayout(train_panel)
+        self.right_stack = QStackedWidget()
+        self.right_stack.addWidget(SeparatorFrame(self.move_list))
+        self.right_stack.addWidget(train_widget)
 
-        # Without this, column 1 (engine_group) would size itself wider than
-        # column 0 (btn_flip alone), since the engine group needs more room
-        # than a single icon-only button.
-        # Forcing both columns to the same explicit minimum keeps every
-        # button identical while still giving the engine group enough room.
-        # Uses the full-size (pre-shrink) engine footprint deliberately: the
-        # actual displayed engine toggle is smaller (see engine_size above),
-        # but the column width itself must stay independent of that, or
-        # shrinking the toggle would shrink the buttons back down too.
-        full_engine_width = nav_button_height + 6 + int(nav_button_height * 1.9)
-        column_width = max(self.btn_flip.sizeHint().width(), full_engine_width)
-        nav_grid.setColumnMinimumWidth(0, column_width)
-        nav_grid.setColumnMinimumWidth(1, column_width)
-        # equal stretch: both columns split the panel width exactly in half,
-        # like the two-column navigation grid below the score sheet
-        nav_grid.setColumnStretch(0, 1)
-        nav_grid.setColumnStretch(1, 1)
-
-        # Navigation below the score sheet: backward left, forward right
-        # |<  >|  (start, end)
-        # <   >   (back, forward)
-        line_nav = QGridLayout()
-        line_nav.setHorizontalSpacing(6)
-        line_nav.setVerticalSpacing(6)
-        line_nav.addWidget(self.btn_start, 0, 0)
-        line_nav.addWidget(self.btn_end, 0, 1)
-        line_nav.addWidget(self.btn_back, 1, 0)
-        line_nav.addWidget(self.btn_forward, 1, 1)
-        line_nav.setColumnStretch(0, 1)
-        line_nav.setColumnStretch(1, 1)
-        line_panel = QVBoxLayout()
-        line_panel.setContentsMargins(0, 0, 0, 0)
-        line_panel.addWidget(SeparatorFrame(self.line_table))
-        line_panel.addLayout(line_nav)
-        line_widget = QWidget()
-        line_widget.setLayout(line_panel)
-        line_widget.setFixedWidth(LINE_PANEL_WIDTH)
-
-        # Controls below the lists in both panels: the lists start level with
-        # the board's top edge, the controls form one strip along its bottom.
-        right = QVBoxLayout()
-        right.setContentsMargins(0, 0, 0, 0)
-        right.addWidget(SeparatorFrame(self.move_list))
-        right.addLayout(nav_grid)
-        right_widget = QWidget()
-        right_widget.setLayout(right)
-        right_widget.setFixedWidth(RIGHT_PANEL_WIDTH)
+        # The score sheet and the book list side by side, equally high; below
+        # both, the four navigation buttons in one row: |<  <  >  >|. A fixed
+        # block: four equal columns, each list spanning two of them, so the
+        # gap between the lists lines up with the gap between < and >. Only
+        # the lists' height follows the window; the board takes the rest.
+        spacing = 6
+        lists = QGridLayout()
+        lists.setContentsMargins(0, 0, 0, 0)
+        lists.setHorizontalSpacing(spacing)
+        lists.setVerticalSpacing(spacing)
+        lists.addWidget(SeparatorFrame(self.line_table), 0, 0, 1, 2)
+        lists.addWidget(self.right_stack, 0, 2, 1, 2)
+        for column, btn in enumerate((self.btn_start, self.btn_back, self.btn_forward, self.btn_end)):
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # all four equally wide
+            lists.addWidget(btn, 1, column)
+            lists.setColumnStretch(column, 1)
+        lists_widget = QWidget()
+        lists_widget.setLayout(lists)
+        lists_widget.setFixedWidth(LINE_PANEL_WIDTH + spacing + RIGHT_PANEL_WIDTH)
 
         central = QWidget()
         layout = QHBoxLayout(central)
-        layout.addWidget(self.board_widget)
-        layout.addWidget(line_widget)
-        layout.addWidget(right_widget)
+        layout.addWidget(self.board_widget, 1)  # the board takes all the room the lists leave
+        layout.addWidget(lists_widget)
         self.setCentralWidget(central)
 
         # Keyboard navigation along the current line (window-wide, so it
@@ -2462,7 +2524,7 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(key), self, activated=slot)
         # f = flip board, e = engine on/off; Shift variants so caps lock /
         # uppercase works too
-        for letter, slot in (("F", self.board_widget.flip), ("E", self._on_engine_key)):
+        for letter, slot in (("F", self.board_widget.flip), ("E", self._on_engine_key), ("H", self._toggle_hint)):
             for seq in (letter, f"Shift+{letter}"):
                 QShortcut(QKeySequence(seq), self, activated=slot)
 
@@ -2474,66 +2536,144 @@ class MainWindow(QMainWindow):
         # Windows styles frame every status bar section (vertical lines
         # between eval, message and book path); the sections need none.
         self.statusBar().setStyleSheet("QStatusBar::item { border: none; }")
-        # showMessage() puts text in the *temporary* slot, which Qt clears
-        # whenever a menu opens/closes (the menu pushes its own status tip).
-        # A permanent widget is untouched by that, so the status text stays.
-        self.eval_label = QLabel()
-        eval_font = self.eval_label.font()
-        eval_font.setBold(True)
-        self.eval_label.setFont(eval_font)
-        self.eval_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.eval_label.setMinimumWidth(self.eval_label.fontMetrics().horizontalAdvance("-99.99 (99)") + 12)
-        self.eval_label.setToolTip("Engine evaluation from White's point of view (search depth)")
-        self.statusBar().addWidget(ManualSizeGrip(self, left=True))
-        self.statusBar().addWidget(self.eval_label)  # leftmost, before the status text
-        # size grip | eval | check/mate message ............ book path | size grip
+        # The status line of the Android app, at the bottom: the mode (click:
+        # choose the mode), the engine's evaluation (while the engine runs;
+        # click: engine off), messages (check, mate, autoplay) and the open
+        # book (click: the other side's book). Permanent widgets: Qt clears
+        # the temporary message slot whenever a menu opens.
+        self.mode_field = StatusField()
+        self.mode_field.setToolTip("Change Mode")
+        self.mode_field.clicked.connect(self._show_mode_menu)
+        self.eval_field = StatusField()
+        self.eval_field.setToolTip("Engine evaluation from White's point of view (search depth); click: engine off")
+        self.eval_field.clicked.connect(lambda: self.engine_toggle.setChecked(False))
+        self.eval_field.hide()
         self.status_label = QLabel()
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.book_field = StatusField()
+        self.book_field.clicked.connect(self._switch_book)
+        self.statusBar().addWidget(ManualSizeGrip(self, left=True))
+        self.statusBar().addWidget(self.mode_field)
+        self.statusBar().addWidget(self.engine_toggle)
+        self.statusBar().addWidget(self.eval_field)
         self.statusBar().addWidget(self.status_label, 1)
-        # Ignored size policy: a long path is cut off instead of widening the window
-        self.book_label = QLabel()
-        self.book_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.book_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.statusBar().addWidget(self.book_label, 2)
+        self.statusBar().addWidget(self.btn_flip)
+        self.statusBar().addWidget(self.book_field)
         size_grip = ManualSizeGrip(self)
         self.statusBar().addPermanentWidget(size_grip)
 
         self._orient_board_to_book()
         self.refresh()
+        if not book_path:
+            self._restore_session()
         size = _settings().value("window_size")  # as it was when OTB was last closed
         if isinstance(size, QSize) and size.isValid():
             self.resize(size)
 
+    @staticmethod
+    def _book_slot(side: str) -> str | None:
+        """The stored book of a side ("White" / "Black"), if its file is there."""
+        path = _settings().value(f"{side.lower()}_book", "", type=str)
+        return path if path and os.path.exists(path) else None
+
+    def _open_stored_book(self):
+        """At the start: the book of the side that was open last; at the very
+        first start of this version, the single book of older versions goes
+        to the side of its color marker; without any, the default book."""
+        if self._book_slot("White") is None and self._book_slot("Black") is None:
+            old = _settings().value("book_path", "", type=str)
+            path = old if old and os.path.exists(old) else _default_book_path()
+            self._load_book(path)
+            self.book_side = "Black" if self.book.color == "Black" else "White"
+            _settings().setValue(f"{self.book_side.lower()}_book", path)
+            _settings().setValue("active_book", self.book_side)
+            return
+        side = _settings().value("active_book", "White", type=str)
+        if side not in ("White", "Black") or self._book_slot(side) is None:
+            side = "White" if self._book_slot("White") else "Black"
+        self.book_side = side
+        self._load_book(self._book_slot(side))
+
     def _orient_board_to_book(self):
-        """Puts the book's repertoire color at the bottom. Books for both
-        colors or without a color marker leave the board as it is."""
-        if self.book.color in ("White", "Black"):
-            self.board_widget.orientation = chess.WHITE if self.book.color == "White" else chess.BLACK
-            self.board_widget.redraw()
+        """Puts the side of the open book at the bottom."""
+        self.board_widget.orientation = chess.WHITE if self.book_side == "White" else chess.BLACK
+        self.board_widget.redraw()
+
+    def _activate_book(self, side: str, path: str):
+        """Opens `path` as the book of `side` and remembers it; the board
+        turns to that side and goes back to the starting position, as in the
+        Android app."""
+        if self.mode == "TRAIN":
+            self._stop_training()
+        self._load_book(path)
+        self.book_side = side
+        _settings().setValue(f"{side.lower()}_book", path)
+        _settings().setValue("active_book", side)
+        self._orient_board_to_book()
+        self._load_line([])
+        if self.mode == "TRAIN":
+            self._start_training()
+
+    def _switch_book(self):
+        """The book field: switches to the other side's book."""
+        other = "Black" if self.book_side == "White" else "White"
+        path = self._book_slot(other)
+        if path is not None:
+            self._activate_book(other, path)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Switch Book")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"There is no {other} book yet.")
+        box.setInformativeText(f"Load a book for your {other} repertoire, or create a new one.")
+        load = box.addButton(f"Load {other} Book…", QMessageBox.ButtonRole.AcceptRole)
+        new = box.addButton("New Book…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(load)
+        box.exec()
+        if box.clickedButton() == load:
+            self._load_book_dialog(other)
+        elif box.clickedButton() == new:
+            self._new_book_dialog(other)
 
     def _set_mode(self, mode: str):
         if mode == self.mode:
             return
+        was_training = self.mode == "TRAIN"
         self.mode = mode
         self.import_pgn_action.setEnabled(self.mode == "BUILD")
-        self.board_widget.redraw()
-        self._update_status()
+        self.right_stack.setCurrentIndex(1 if mode == "TRAIN" else 0)
+        if mode == "TRAIN":
+            self._start_training()
+        elif was_training:
+            self._stop_training()
+            self.refresh()
+        else:
+            self.refresh()  # the move list shows mastery bars in View and Build alike
+
+    def _show_mode_menu(self):
+        """The mode field: View / Build / Train, with the app's symbols,
+        colors and descriptions; the current one is ticked."""
+        menu = QMenu(self)
+        for mode, (label, icon, description, _dark, _light) in MODES.items():
+            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}  –  {description}")
+            action.setCheckable(True)
+            action.setChecked(mode == self.mode)
+            action.triggered.connect(lambda _checked, mode=mode: self._set_mode(mode))
+        menu.exec(self.mode_field.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def _build_menu(self):
         file_menu = self.menuBar().addMenu("File")
 
-        self.import_pgn_action = QAction("Import PGN", self)
-        self.import_pgn_action.triggered.connect(self._import_pgn_dialog)
-        self.import_pgn_action.setEnabled(self.mode == "BUILD")  # View mode: read-only
-        file_menu.addAction(self.import_pgn_action)
+        # the two books, one per side, as in the Android app
+        for side in ("White", "Black"):
+            load_action = QAction(f"Load {side} Book…", self)
+            load_action.triggered.connect(lambda _checked, side=side: self._load_book_dialog(side))
+            file_menu.addAction(load_action)
 
-        new_action = QAction("New Book", self)
+        new_action = QAction("New Book…", self)
         new_action.triggered.connect(lambda: self._new_book_dialog())
         file_menu.addAction(new_action)
-
-        open_action = QAction("Open Book", self)
-        open_action.triggered.connect(self._open_book_dialog)
-        file_menu.addAction(open_action)
 
         book_color_action = QAction("Set Book Color", self)
         book_color_action.triggered.connect(self._book_color_dialog)
@@ -2542,6 +2682,17 @@ class MainWindow(QMainWindow):
         book_folder_action = QAction("Set Book Folder", self)
         book_folder_action.triggered.connect(self._book_folder_dialog)
         file_menu.addAction(book_folder_action)
+
+        file_menu.addSeparator()
+        self.import_pgn_action = QAction("Import PGN", self)
+        self.import_pgn_action.triggered.connect(self._import_pgn_dialog)
+        self.import_pgn_action.setEnabled(self.mode == "BUILD")  # View and Train mode: read-only
+        file_menu.addAction(self.import_pgn_action)
+
+        file_menu.addSeparator()
+        reset_action = QAction("Reset Training Progress…", self)
+        reset_action.triggered.connect(self._reset_training)
+        file_menu.addAction(reset_action)
 
 
         view_menu = self.menuBar().addMenu("View")
@@ -2601,10 +2752,15 @@ class MainWindow(QMainWindow):
         box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         box.setText(
             "<h3>Getting Started</h3>"
-            "<p><b style='color:#40a040'>View mode (green)</b>: explore your book, "
+            "<p>Click the mode at the bottom left to choose it:</p>"
+            "<p><b style='color:#4f6e7a'>View</b>: explore your book, "
             "moves are <b>not</b> saved.</p>"
-            "<p><b style='color:#a04040'>Build mode (red)</b>: every move you play is "
+            "<p><b style='color:#b83232'>Build</b> (red board): every move you play is "
             "saved to the book immediately.</p>"
+            "<p><b style='color:#3f7f1e'>Train</b> (green board): play your book moves "
+            "from memory; OTB plays the other side. <i>Hint</i> (H) shows your book moves.</p>"
+            "<p>Two books, one for White and one for Black (<i>File > Load White / Black "
+            "Book</i>): click the book at the bottom right to switch.</p>"
             "<p>Play moves on the board, or click a move in the list.</p>"
             "<p>Right-click a move (build mode) to edit its weight or delete it "
             "together with all following moves.</p>"
@@ -2660,9 +2816,10 @@ class MainWindow(QMainWindow):
         self.engine_toggle.set_unavailable(not available)
         tip = "Engine (E)" if available else self.NO_ENGINE_HINT
         self.engine_toggle.setToolTip(tip)
-        self.engine_label.setToolTip(tip)
 
     def _on_engine_key(self):
+        if self.mode == "TRAIN":
+            return  # no engine while training
         if self.engine_toggle.unavailable:
             self._explain_no_engine()
         else:
@@ -2696,17 +2853,50 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.folder != self._book_folder():
             _settings().setValue("book_folder", dialog.folder)
 
-    def _open_book_dialog(self):
+    def _load_book_dialog(self, side: str):
+        """File > Load White / Black Book: a book file becomes the book of that side."""
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open Polyglot book", self._book_folder(), "Polyglot books (*.bin);;All files (*)"
+            self, f"Load {side} Book", self._book_folder(), "Polyglot books (*.bin);;All files (*)"
         )
-        if path:
-            self._load_book(path)
-            _settings().setValue("book_path", path)
-            self._orient_board_to_book()
-            self.refresh()
-            if self.book.color is None:
-                self._book_color_dialog()
+        if not path:
+            return
+        other = "Black" if side == "White" else "White"
+        try:
+            color = Book.open(path).color
+        except OSError as error:
+            QMessageBox.warning(self, f"Load {side} Book", f"Could not open {path}:\n{error}")
+            return
+        if color == other:
+            reply = QMessageBox.question(
+                self,
+                f"Load {side} Book",
+                f"{os.path.basename(path)} is marked as a {other} repertoire.\nLoad it as your {side} book anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        self._activate_book(side, path)
+
+    def _reset_training(self):
+        """File > Reset Training Progress: every move of the open book back
+        to no mastery, as in the Android app."""
+        reply = QMessageBox.question(
+            self,
+            "Reset Training Progress",
+            f"Forget what train mode learned about {os.path.basename(self.book.path)}?\n"
+            "Every move goes back to not known yet.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.book.reset_mastery()
+        except OSError as error:
+            QMessageBox.warning(self, "Reset Training Progress", f"Could not write {self.book.path}:\n{error}")
+            return
+        self.refresh()
 
     def _book_color_dialog(self):
         """Asks which side the book is a repertoire for and stores the answer
@@ -2757,13 +2947,12 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return False
         try:
-            self.book = Book.create(path, color)
+            Book.create(path, color)
         except OSError as error:
             QMessageBox.warning(self, "New Book", f"Could not create {path}:\n{error}")
             return False
-        _settings().setValue("book_path", path)
-        self._orient_board_to_book()
-        self._load_line([])  # an empty book starts from the initial position
+        # the book of its color; a book for both colors or none replaces the open one
+        self._activate_book(color if color in ("White", "Black") else self.book_side, path)
         return True
 
     def _confirm_color_mismatch(self, color: str) -> bool:
@@ -2877,29 +3066,164 @@ class MainWindow(QMainWindow):
         return f"Found. Path to this position:\n\n{chess.Board().variation_san(moves)}"
 
     def goto_start(self):
-        self.ply = 0
-        self._rebuild_board()
-        self.refresh()
+        self.goto_ply(0)
 
     def step_back(self):
         if self.ply > 0:
-            self.ply -= 1
-            self._rebuild_board()
-            self.refresh()
+            self.goto_ply(self.ply - 1)
 
     def goto_ply(self, ply: int):
         self.ply = max(0, min(ply, len(self.game_moves)))
         self._rebuild_board()
         self.refresh()
+        if self.mode == "TRAIN" and not self._autoplay_timer.isActive():
+            self._start_training()  # train mode: the training starts anew from here
 
     def goto_end(self):
         self.goto_ply(len(self.game_moves))
 
     def step_forward(self):
         if self.ply < len(self.game_moves):
-            self.ply += 1
+            self.goto_ply(self.ply + 1)
+
+    # --- train mode ---------------------------------------------------
+    #
+    # As in the Android app: the user plays the side of the open book from
+    # memory, OTB the other side. The rules (right or wrong, mastery, the
+    # other side's choice, the end of a line) are in otb_core.TrainingSession;
+    # here they are shown and timed.
+
+    def _start_training(self):
+        """Starts training in the position on the board."""
+        self._train_run += 1
+        self._stop_autoplay()
+        if self.engine_active:
+            self.engine_toggle.setChecked(False)  # no engine while training
+        self.engine_toggle.setEnabled(False)
+        self._train_start = self.ply
+        self._your_turn = False
+        self._train_busy = False
+        self._hint_moves = []
+        self.board_widget.set_hint_arrows([])
+        self._show_hint_lit(False)
+        self.board_widget.set_mark(None)
+        user = chess.WHITE if self.book_side == "White" else chess.BLACK
+        self.training = TrainingSession(self.book, user, self.board)
+        self.refresh()  # board colors, status bar, score sheet without the moves ahead
+        self._train_step()
+
+    def _stop_training(self):
+        self._train_run += 1
+        self.training = None
+        self._your_turn = False
+        self._train_busy = False
+        self._hint_moves = []
+        self.board_widget.set_hint_arrows([])
+        self._show_hint_lit(False)
+        self.board_widget.set_mark(None)
+        self.engine_toggle.setEnabled(True)
+        self._rebuild_board()  # a wrong move may be on show
+
+    def _train_later(self, ms: int, step):
+        """Runs `step` after `ms`, unless the training was started anew or left meanwhile."""
+        run = self._train_run
+        QTimer.singleShot(ms, lambda: step() if run == self._train_run and self.training is not None else None)
+
+    def _set_train_text(self, text: str):
+        self.train_label.setText(text)
+        self.btn_hint.setEnabled(self._your_turn)
+
+    def _train_step(self):
+        """The next step of the line, as the core decides: the user's turn,
+        the other side's move, or the end of the line."""
+        session = self.training
+        if session.is_complete():
+            self._your_turn = False
+            if self.ply == self._train_start:
+                self._set_train_text("No book moves from here")
+            else:
+                self._set_train_text("Line complete")
+                self._train_later(1600, self._restart_line)
+            return
+        self._your_turn = session.user_to_move()
+        self._set_train_text("Your move" if self._your_turn else "")
+        if not self._your_turn:
+            self._train_later(400, self._opponent_move)
+
+    def _opponent_move(self):
+        move = self.training.opponent_move()
+        if move is not None:
+            self._append_move(move)
+        self._train_step()
+
+    def _restart_line(self):
+        """After a complete line: back to where the training started, for the next line."""
+        self.training.restart()
+        self.game_moves = self.game_moves[: self._train_start]
+        self.ply = self._train_start
+        self._rebuild_board()
+        self.refresh()
+        self._train_step()
+
+    def _train_move(self, move: chess.Move):
+        """A move of the user, checked by the core: right (it is played, a
+        green tick, then the other side answers) or wrong (it is shown with
+        a red cross, then taken back)."""
+        if not self._your_turn or self._train_busy:
+            self.board_widget.redraw()  # not the user's turn: the piece goes back
+            return
+        right = self.training.answer(move)
+        self._hint_moves = []
+        self.board_widget.set_hint_arrows([])
+        self._show_hint_lit(False)
+        self._train_busy = True
+        if right:
+            self._your_turn = False
+            self._set_train_text("")
+            self._append_move(move)
+            self.board_widget.set_mark((move.to_square, True))
+
+            def done():
+                self.board_widget.set_mark(None)
+                self._train_busy = False
+                self._train_step()
+
+            self._train_later(800, done)
+            return
+        self.board = self.board.copy()
+        self.board.push(move)
+        self.board_widget.animate_to_position()
+        self.board_widget.redraw()
+        self.board_widget.set_mark((move.to_square, False))
+
+        def back():
+            self.board_widget.set_mark(None)
             self._rebuild_board()
             self.refresh()
+            self._train_busy = False
+
+        self._train_later(600, back)
+
+    def _toggle_hint(self):
+        """The Hint button (H): green arrows for the user's book moves; the
+        core counts asking once against the mastery."""
+        if self.mode != "TRAIN" or not self._your_turn or self._train_busy:
+            return
+        if self._hint_moves:
+            self._hint_moves = []
+        else:
+            self._hint_moves = self.training.hint()
+        self.board_widget.set_hint_arrows([(m.from_square, m.to_square) for m in self._hint_moves])
+        self._show_hint_lit(bool(self._hint_moves))
+
+    def _show_hint_lit(self, lit: bool):
+        """The Hint button glows lime while the hint is shown, as in the Android app."""
+        if lit:
+            self.btn_hint.setIcon(_glowing_icon(lambda size, color: _material_icon("hint", color, size), NAV_ICON_SIZE))
+            self.btn_hint.setIconSize(QSize(round(NAV_ICON_SIZE * GLOW_SCALE), round(NAV_ICON_SIZE * GLOW_SCALE)))
+        else:
+            self.btn_hint.setIcon(_material_icon("hint", NAV_BUTTON_ICON_COLOR, NAV_ICON_SIZE))
+            self.btn_hint.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
 
     def _rebuild_board(self):
         self.board = chess.Board()
@@ -2958,13 +3282,51 @@ class MainWindow(QMainWindow):
 
     def _on_engine_evaluation(self, text: str):
         if self.engine_active:  # ignore late signals queued before the engine was stopped
-            self.eval_label.setText(text)
+            self._set_evaluation(text)
 
     def _on_engine_error(self, message: str):
         self._stop_engine()
         QMessageBox.warning(self, "Engine error", message)
 
+    def _save_session(self):
+        """The line, move shown, mode and board side, for the next start (as in the Android app)."""
+        _settings().setValue(
+            "session",
+            json.dumps({
+                "book": self.book_side,
+                "line": [move.uci() for move in self.game_moves],
+                "ply": self.ply,
+                "mode": self.mode,
+                "white_down": self.board_widget.orientation == chess.WHITE,
+            }),
+        )
+
+    def _restore_session(self):
+        """The screen as it was left, if that was with the book now open."""
+        try:
+            session = json.loads(_settings().value("session", "", type=str) or "null")
+            if not session or session.get("book") != self.book_side:
+                return
+            board = chess.Board()
+            moves = []
+            for uci in session["line"]:
+                move = chess.Move.from_uci(uci)
+                if move not in board.legal_moves:
+                    break
+                board.push(move)
+                moves.append(move)
+            self.game_moves = moves
+            self.ply = max(0, min(int(session["ply"]), len(moves)))
+            self._rebuild_board()
+            self.board_widget.orientation = chess.WHITE if session.get("white_down", True) else chess.BLACK
+            self.refresh()
+            if session.get("mode") in MODES:
+                self._set_mode(session["mode"])
+        except (ValueError, KeyError, TypeError):
+            _settings().remove("session")  # unreadable: start afresh
+
     def closeEvent(self, event):
+        self._save_session()
         if not (self.isMaximized() or self.isFullScreen()):
             _settings().setValue("window_size", self.size())
         if self.engine_worker is not None:
@@ -2972,8 +3334,16 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def play_move(self, move: chess.Move):
+        if self.mode == "TRAIN":
+            self._train_move(move)
+            return
         if self.mode == "BUILD":
             self.book.add_move(self.board, move)
+        self._append_move(move)
+
+    def _append_move(self, move: chess.Move):
+        """Makes a move the next one of the line: if it already is, the rest
+        of the line stays, otherwise the line continues with it."""
         if self.ply < len(self.game_moves) and move == self.game_moves[self.ply]:
             self.ply += 1
         else:
@@ -3056,6 +3426,8 @@ class MainWindow(QMainWindow):
         """Shows the position before move number `ply` of the current line,
         then plays the line move by move until its end. Any mouse click or
         key press stops it (and then does what it normally does)."""
+        if self.mode == "TRAIN":
+            return  # the line would give the answers away
         self.goto_ply(ply - 1)
         self._autoplay_timer.start()
         QApplication.instance().installEventFilter(self)
@@ -3145,7 +3517,7 @@ class MainWindow(QMainWindow):
         self.board_widget.animate_to_position()
         self.board_widget.set_hover_arrow(None)
         self.board_widget.set_engine_arrow(None)
-        self.eval_label.setText("")  # stale until the engine reports for the new position
+        self._set_evaluation("")  # stale until the engine reports for the new position
         self._populate_move_list()
         self._update_line_table()
         self._update_status()
@@ -3162,11 +3534,15 @@ class MainWindow(QMainWindow):
     def _populate_move_list(self):
         self.move_list.clear()
         self.move_list.reset_hover()
+        # mastery bars where the open book's side is to move: its own moves
+        user = chess.WHITE if self.book_side == "White" else chess.BLACK
         for entry, move in self.book.moves_at(self.board):
             label = f"{self.board.san(move)} ({entry.weight})"
 
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, entry)
+            if self.board.turn == user:
+                item.setData(MASTERY_ROLE, self.book.mastery(entry))
             item.setForeground(QBrush(_icon_color()))
             self.move_list.addItem(item)
 
@@ -3175,12 +3551,19 @@ class MainWindow(QMainWindow):
         sans = []
         transposition_keys = self.book.transposition_keys()
         transposition_plies = set()
-        for ply, move in enumerate(self.game_moves, start=1):
+        # train mode: no moves ahead, they would give the answers away
+        shown = self.game_moves[: self.ply] if self.mode == "TRAIN" else self.game_moves
+        for ply, move in enumerate(shown, start=1):
             sans.append(board.san(move))
             board.push(move)
             if chess.polyglot.zobrist_hash(board) in transposition_keys:
                 transposition_plies.add(ply)
         self.line_table.set_line(sans, self.ply, transposition_plies)
+
+    def _set_evaluation(self, text: str):
+        """The evaluation field: shown while the engine runs and has a value."""
+        self.eval_field.set_content(text, bold=True)
+        self.eval_field.setVisible(bool(text) and self.engine_active)
 
     def _update_status(self):
         board = self.board
@@ -3193,10 +3576,15 @@ class MainWindow(QMainWindow):
         if self._autoplay_timer.isActive():
             msg = "Playing — click to stop"
         self.status_label.setText(msg)
-        color = f" ({self.book.color})" if self.book.color else ""
-        self.book_label.setText(f"book: {self.book.path}{color}")
-        self.book_label.setToolTip(self.book.path)
-
+        label, icon, _description, _dark, _light = MODES[self.mode]
+        color = _mode_color(self.mode, self)
+        self.mode_field.set_content(label, icon, color, tint=color, bold=True)
+        self.book_field.set_content(_short_book_name(self.book.path), "book", dot=self.book_side)
+        other = "Black" if self.book_side == "White" else "White"
+        self.book_field.setToolTip(
+            f"{self.book.path}\n{self.book_side} book; click: "
+            + (f"switch to the {other} book" if self._book_slot(other) else f"load a {other} book")
+        )
 
 def main():
     book_path = sys.argv[1] if len(sys.argv) > 1 else None
