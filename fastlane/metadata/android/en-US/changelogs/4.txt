@@ -1,0 +1,5 @@
+• Notes on every position (Build) and training hints (Train) in a box below the book moves
+• Export a book with its notes as one .otb file; .otb files can be imported
+• After a crash, OTB offers to email a problem report (also in the menu)
+• Train mode accepts castling correctly
+• Status line: engine symbol with the evaluation, a white or black book, three equal fields

@@ -11,7 +11,7 @@ Opening Tree Builder
 
 ### Short description (max. 80)
 
-Build and explore your chess opening repertoire offline. Stockfish built in.
+Build and train your opening repertoire, saved in a universal Polyglot book.
 
 ### Full description (max. 4000)
 
@@ -51,7 +51,7 @@ Opening Tree Builder
 
 ### Kurzbeschreibung (max. 80)
 
-Schach-Eröffnungsrepertoire offline aufbauen und erkunden, mit Stockfish.
+Eröffnungsrepertoire aufbauen und trainieren, gespeichert im Polyglot-Format.
 
 ### Vollständige Beschreibung (max. 4000)
 

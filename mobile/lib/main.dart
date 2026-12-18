@@ -16,6 +16,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'diagnostics.dart';
 import 'home_page.dart';
 import 'settings.dart';
 
@@ -24,6 +25,8 @@ const lime = Color(0xFFD1FE17);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // errors into the log; a report is offered after a crash
+  await Diagnostics.init();
   // the screen stays upright when the phone is turned (also set in the manifest)
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   // edge to edge, as Android 15 and later require: the status and navigation

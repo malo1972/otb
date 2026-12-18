@@ -7,11 +7,23 @@ A position is given as its line from the starting position: UCI moves
 separated by spaces ("" = starting position)."""
 
 import json
+import os
+import zipfile
 
 import chess
 import chess.polyglot
 
-from otb_core import MAX_WEIGHT, Book, TrainingSession, load_book, mastery_day, scan_pgn_players
+from otb_core import (
+    MAX_WEIGHT,
+    Book,
+    TrainingSession,
+    load_book,
+    mastery_day,
+    notes_path,
+    read_package,
+    scan_pgn_players,
+    unpack_package,
+)
 
 _book: Book | None = None
 
@@ -21,14 +33,59 @@ def open_book(path: str) -> str:
     global _book, _session
     _book = Book.open(path)
     _session = None  # a training belongs to the book it started in
-    return json.dumps({"color": _book.color, "entries": len(_book.entries)})
+    return json.dumps({"color": _book.color, "entries": len(_book.entries),
+                       "notes_problem": _book.notes_problem})
 
 
-def book_color(path: str) -> str:
-    """The color marker of a book file ("White", "Black", "Both" or null),
-    without replacing the open book: used to check a picked file."""
+def inspect_book(path: str) -> str:
+    """What a picked file is, without opening it as the book:
+    {"package": true, "color": ..., "name": "Najdorf.bin", "notes": 12} for
+    an .otb file (book with notes), {"package": false, "color": ...} for a
+    Polyglot book. Raises ValueError for a damaged package."""
+    if zipfile.is_zipfile(path):
+        manifest, _, _ = read_package(path)
+        return json.dumps({"package": True, "color": manifest.get("color"),
+                           "name": manifest.get("name"), "notes": manifest.get("notes", 0)})
     _, color = load_book(path)
-    return json.dumps({"color": color})
+    return json.dumps({"package": False, "color": color})
+
+
+def install_book(picked: str, path: str) -> str:
+    """Makes a picked file (checked with inspect_book) the book at `path`:
+    a package is unpacked there with its notes; a plain book replaces the
+    file, and notes left from the book it replaces are removed."""
+    if zipfile.is_zipfile(picked):
+        unpack_package(picked, path)
+        os.unlink(picked)
+    else:
+        os.replace(picked, path)
+        try:
+            os.unlink(notes_path(path))
+        except FileNotFoundError:
+            pass
+    return "{}"
+
+
+def export_package(path: str) -> str:
+    """Writes the open book with its notes as one .otb file."""
+    _book.export_package(path)
+    return "{}"
+
+
+def note(line: str) -> str:
+    """The texts on the position after `line`: {"text": note, "hint":
+    training hint} ("" where there is none)."""
+    board = _board(line)
+    if _book is None:
+        return json.dumps({"text": "", "hint": ""})
+    return json.dumps({"text": _book.note(board, "text"), "hint": _book.note(board, "hint")})
+
+
+def set_note(line: str, text: str, kind: str) -> str:
+    """Writes the note ("text") or the training hint ("hint") on the
+    position after `line`; "" removes it."""
+    _book.set_note(_board(line), text, kind)
+    return "{}"
 
 
 def book_moves(line: str) -> str:

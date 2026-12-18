@@ -13,6 +13,8 @@ import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:multistockfish/multistockfish.dart';
 
+import 'diagnostics.dart';
+
 class Engine {
   static const analysisTime = Duration(seconds: 4);
   static const _threads = 1;
@@ -58,10 +60,41 @@ class Engine {
     _stockfish = null;
   }
 
+  /// The engine's state for a problem report: state, phase, last error,
+  /// whether it is searching.
+  String describe() {
+    final stockfish = _stockfish;
+    if (stockfish == null) return 'not started';
+    return '${stockfish.state.value.name}, ${stockfish.diagnostics}, ${_searching ? 'searching' : 'idle'}';
+  }
+
   Future<void> _start() async {
-    final stockfish = await Stockfish.create(flavor: StockfishFlavor.light);
+    Diagnostics.log('Engine: starting');
+    final watch = Stopwatch()..start();
+    final Stockfish stockfish;
+    try {
+      stockfish = await Stockfish.create(flavor: StockfishFlavor.light);
+    } catch (error, stack) {
+      Diagnostics.record('Engine: could not start after ${watch.elapsedMilliseconds} ms', error, stack);
+      rethrow;
+    }
+    Diagnostics.log('Engine: ready after ${watch.elapsedMilliseconds} ms');
     _stockfish = stockfish;
-    stockfish.stdout.listen(_read);
+    // the engine ending on its own (error) is a problem worth a report
+    stockfish.state.addListener(() {
+      final state = stockfish.state.value;
+      final text = 'Engine state: ${state.name}, ${stockfish.diagnostics}';
+      if (state == StockfishState.error) {
+        Diagnostics.record('Engine stopped working', text, null);
+      } else {
+        Diagnostics.log(text);
+      }
+    });
+    stockfish.stdout.listen(
+      _read,
+      onError: (Object error, StackTrace stack) => Diagnostics.record('Engine output error', error, stack),
+      onDone: () => Diagnostics.log('Engine: output closed'),
+    );
     _send('setoption name Threads value $_threads');
     _send('setoption name Hash value $_hashMb');
     _send('isready');
@@ -75,6 +108,14 @@ class Engine {
   }
 
   void _read(String line) {
+    // everything but the search's progress and the start-up chatter
+    if (!line.startsWith('info ') &&
+        !line.startsWith('option ') &&
+        !line.startsWith('id ') &&
+        line != 'uciok' &&
+        line != 'readyok') {
+      Diagnostics.log('Engine said: $line');
+    }
     if (line.startsWith('bestmove')) {
       _searching = false;
       final next = _next;
@@ -109,6 +150,13 @@ class Engine {
 
   void _send(String command) {
     final stockfish = _stockfish;
-    if (stockfish != null) stockfish.stdin = command;
+    if (stockfish == null) return;
+    if (stockfish.state.value != StockfishState.ready) {
+      // the engine has ended: the command would throw
+      Diagnostics.log('Engine not ready (${describe()}), not sent: $command');
+      return;
+    }
+    if (!command.startsWith('setoption') && command != 'isready') Diagnostics.log('Engine: $command');
+    stockfish.stdin = command;
   }
 }

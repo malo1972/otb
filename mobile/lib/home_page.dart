@@ -11,6 +11,7 @@ import 'package:chessground/chessground.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -20,6 +21,7 @@ import 'about.dart';
 import 'arrows.dart';
 import 'book_strip.dart';
 import 'core_bridge.dart';
+import 'diagnostics.dart';
 import 'engine.dart';
 import 'glow.dart';
 import 'notation_line.dart';
@@ -54,9 +56,10 @@ final _buildColorScheme = _plainScheme(const Color(0xFFF6C4C4), const Color(0xFF
 /// Train mode: the board turns a soft grey-green.
 final _trainColorScheme = _plainScheme(const Color(0xFFDEE4DE), const Color(0xFF8FA48C));
 
-/// The buttons' touch areas: anthracite, a little lighter when enabled.
-const _buttonColor = Color(0xFF2B2B2B);
-const _buttonColorDisabled = Color(0xFF181818);
+/// The buttons' and the status line's fields: anthracite (it suits a dark
+/// and a light surrounding); a disabled button darker.
+const _buttonColor = Color(0xFF3A3D42);
+const _buttonColorDisabled = Color(0xFF232528);
 
 /// The mode in the status line, in the colour of its board, a little
 /// lighter so it reads on black: blue-grey (view), red (build), green (train).
@@ -100,6 +103,25 @@ class _HomePageState extends State<HomePage> {
   int _ply = 0; // moves shown on the board
 
   List<BookMove> _bookMoves = [];
+  // The text box below the book moves: the note on the board's position
+  // (build mode writes it, view mode shows it) or, in train mode, its
+  // training hint (written there). See _loadNote.
+  final _noteController = TextEditingController();
+  final _noteFocus = FocusNode();
+  Timer? _noteTimer; // writes the text a moment after the last keystroke
+  List<NormalMove>? _noteLine; // the position the box's text belongs to
+  String _noteKind = 'text'; // "text" (the note) or "hint" (the training hint)
+  bool _noteReady = false; // false while the box loads: no typing into the old text
+  int _noteRequest = 0; // answers to older requests are dropped
+  final _noteLink = LayerLink(); // the first-time tip points at the note box
+
+  /// The note box allows this many lines, as they wrap in it.
+  static const _noteLines = 2;
+
+  /// The note box's text size, the same in every layout: the keyboard
+  /// makes the screen low (a tighter layout), and the two lines written
+  /// then must stay two lines when it closes.
+  static const _noteFont = 16.0;
   // plies of the line after which the position is reached by several move
   // orders of the book
   Set<int> _transpositionPlies = {};
@@ -123,6 +145,7 @@ class _HomePageState extends State<HomePage> {
   // the book moves are hidden, the user plays them from memory.
   _Mode _mode = _Mode.view;
   bool get _buildMode => _mode == _Mode.build;
+  bool get _viewMode => _mode == _Mode.view;
   bool get _trainMode => _mode == _Mode.train;
 
   /// The transposition area below the board, while it is open.
@@ -138,12 +161,56 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     // the screen is saved whenever the app leaves the screen (Back, Home,
     // another app), and comes back as it was at the next start
-    _lifecycle = AppLifecycleListener(onHide: _saveSession);
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        Diagnostics.log('App hidden');
+        _saveSession();
+      },
+      onShow: () => Diagnostics.log('App shown'),
+    );
+    Diagnostics.status = _diagnosticStatus;
     final side = settings.activeBook;
     if (side != null && _hasBook(side)) _activate(side).then((_) => _restoreSession(side));
+    // after a crash or an error: offer to send a report
+    if (Diagnostics.reportPending) WidgetsBinding.instance.addPostFrameCallback((_) => _offerReport());
+  }
+
+  /// Asks, after a crash or an error, whether to send a report by email.
+  Future<void> _offerReport() async {
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('OTB had a problem'),
+        content: const SingleChildScrollView(
+          child: Text(
+            'OTB closed unexpectedly or ran into an error last time. '
+            'Would you send a report to help fix it?\n\n'
+            'Your mail app opens with the report attached, so you see it before sending. '
+            'It holds the app version, the phone model, the error messages and '
+            'the last steps in the app, not your books or notes.',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send Report')),
+        ],
+      ),
+    );
+    if (send == true) {
+      await _sendReport();
+    } else {
+      Diagnostics.dismissReport();
+    }
+  }
+
+  Future<void> _sendReport() async {
+    if (!await Diagnostics.sendReport()) {
+      _message('Could not open a mail app. Please write to ${Diagnostics.reportAddress}');
+    }
   }
 
   void _saveSession() {
+    _flushNote(); // the app may be closed from the background
     final side = _activeBook;
     if (side == null) return;
     settings.session = jsonEncode({
@@ -185,6 +252,9 @@ class _HomePageState extends State<HomePage> {
     _engine?.dispose();
     _transpositionScroll.dispose();
     _board.dispose();
+    _noteTimer?.cancel();
+    _noteController.dispose();
+    _noteFocus.dispose();
     super.dispose();
   }
 
@@ -216,7 +286,14 @@ class _HomePageState extends State<HomePage> {
 
   /// Engine on: Stockfish thinks about each position shown for 4 seconds
   /// and its best move is drawn as a blue arrow. Off: no arrow.
+  /// What the screen shows, for a problem report and the error log.
+  String _diagnosticStatus() =>
+      'mode ${_mode.name}, book ${_activeBook?.marker ?? 'none'}, '
+      'line "${_line.map((m) => m.uci).join(' ')}" at ply $_ply, '
+      'engine ${_engineOn ? 'on' : 'off'} (${_engine?.describe() ?? 'not started'})';
+
   void _toggleEngine() {
+    Diagnostics.log('Engine ${_engineOn ? 'off' : 'on'}: ${_diagnosticStatus()}');
     setState(() {
       _engineOn = !_engineOn;
       _engineMove = null;
@@ -243,7 +320,8 @@ class _HomePageState extends State<HomePage> {
     });
     try {
       await _engine!.analyse(_line.sublist(0, _ply));
-    } catch (error) {
+    } catch (error, stack) {
+      Diagnostics.record('Engine error', error, stack, prompt: false);
       setState(() => _engineOn = false);
       _message('Could not start the engine: $error');
     }
@@ -254,6 +332,7 @@ class _HomePageState extends State<HomePage> {
   /// Build mode: the move is added to the book (or its weight raised by one),
   /// also when it is a book move or the line's next move, as on the desktop.
   void _play(NormalMove move) {
+    Diagnostics.log('Move ${move.uci} at ply $_ply (${_mode.name}, book ${_activeBook?.marker ?? 'none'})');
     if (_trainMode) {
       _trainMove(move);
       return;
@@ -295,6 +374,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadBookMoves() async {
+    _loadNote();
     final request = ++_bookRequest;
     final line = _line.sublist(0, _ply);
     final moves = _activeBook == null ? <BookMove>[] : await CoreBridge.bookMoves(line);
@@ -358,26 +438,28 @@ class _HomePageState extends State<HomePage> {
     return path != null && io.File(path).existsSync();
   }
 
-  /// Lets the user pick the White or the Black book. A file marked as a book
-  /// of the other side is refused; otherwise it is stored and opened.
+  /// Lets the user pick the White or the Black book: a Polyglot book, or an
+  /// .otb file (book with notes). A file marked as a book of the other side
+  /// is refused; otherwise it is stored and opened.
   Future<void> _importBook(BookSide side) async {
+    _flushNote(); // into the open book, before an import may replace its file
     final files = await FilePicker.pickFiles(dialogTitle: 'Import ${side.marker} Book');
     if (files.isEmpty) return;
     final file = files.first;
     // The app keeps its own copy: Android hands out picked files only for a while.
     final folder = io.Directory('${(await getApplicationDocumentsDirectory()).path}/books');
     await folder.create(recursive: true);
-    final picked = io.File('${folder.path}/picked.bin');
+    final picked = io.File('${folder.path}/picked.tmp');
     await picked.writeAsBytes(await file.readAsBytes(), flush: true);
-    final String? color;
+    final PickedBook info;
     try {
-      color = await CoreBridge.bookColor(picked.path);
+      info = await CoreBridge.inspectBook(picked.path);
     } catch (error) {
       await picked.delete();
       _message('Could not read ${file.name}: $error');
       return;
     }
-    if (color == side.other.marker) {
+    if (info.color == side.other.marker) {
       await picked.delete();
       if (!mounted) return;
       await showDialog<void>(
@@ -385,26 +467,53 @@ class _HomePageState extends State<HomePage> {
         builder: (context) => AlertDialog(
           icon: const Icon(Icons.warning_amber),
           title: Text('Not a ${side.marker} book'),
-          content: Text('${file.name} is marked as a $color book. Please choose a ${side.marker} book.'),
+          content: Text('${file.name} is marked as a ${info.color} book. Please choose a ${side.marker} book.'),
           actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
         ),
       );
       return;
     }
     final path = '${folder.path}/${side.name}.bin';
-    await picked.rename(path);
-    settings.setBook(side, path, file.name);
+    try {
+      await CoreBridge.installBook(picked.path, path);
+    } catch (error) {
+      if (await picked.exists()) await picked.delete();
+      _message('Could not import ${file.name}: $error');
+      return;
+    }
+    final name = info.package && (info.name?.isNotEmpty ?? false) ? info.name! : file.name;
+    settings.setBook(side, path, name);
     await _activate(side);
+    if (info.package && info.notes > 0) _message('${info.notes} notes imported with the book');
   }
 
   /// Opens the stored book of [side]: the board turns to that side and goes
   /// back to the starting position.
   Future<void> _activate(BookSide side) async {
+    Diagnostics.log('Open the ${side.marker} book');
     _stopAutoplay();
+    _flushNote(); // into the book it was written in
+    _noteLine = null; // the next book: load its text afresh
     setState(() => _opening = true);
     try {
-      await CoreBridge.openBook(settings.bookPath(side)!);
+      final info = await CoreBridge.openBook(settings.bookPath(side)!);
+      Diagnostics.log('Book opened: ${info.entries} entries, color ${info.color}');
       if (!mounted) return;
+      final problem = info.notesProblem;
+      if (problem != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          showDialog<void>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              icon: const Icon(Icons.warning_amber),
+              title: const Text('Notes not shown'),
+              content: Text(problem),
+              actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('OK'))],
+            ),
+          );
+        });
+      }
       settings.activeBook = side;
       setState(() {
         _transpositions = null;
@@ -433,44 +542,73 @@ class _HomePageState extends State<HomePage> {
     return name.toLowerCase().endsWith('.bin') ? name : '$name.bin';
   }
 
-  /// Share / Export Book: sending it to an app, or saving it as a file.
+  /// The name of the export with notes: Najdorf.bin -> Najdorf.otb.
+  String _packageName(BookSide side) =>
+      '${_exportName(side).replaceAll(RegExp(r'\.bin$', caseSensitive: false), '')}.otb';
+
+  /// Share / Export Book: sending it to an app, or saving it as a file;
+  /// with its notes as one .otb file (the default), or the book alone as a
+  /// plain Polyglot file for other chess programs.
   Future<void> _exportBook() async {
     final side = _activeBook;
     if (side == null) return;
+    var withNotes = true;
     final choice = await showModalBottomSheet<String>(
       context: context,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text(_exportName(side), style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text('${side.marker} book, with all changes made in build mode'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.share_outlined),
-              title: const Text('Share'),
-              subtitle: const Text('WhatsApp, e-mail, Signal, Quick Share …'),
-              onTap: () => Navigator.pop(sheet, 'share'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.save_alt),
-              title: const Text('Save to …'),
-              subtitle: const Text('Downloads, Google Drive, SD card …'),
-              onTap: () => Navigator.pop(sheet, 'save'),
-            ),
-          ],
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheet, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  withNotes ? _packageName(side) : _exportName(side),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  withNotes
+                      ? '${side.marker} book with its notes, for OTB on another phone or computer'
+                      : '${side.marker} book without notes, for other chess programs',
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('With notes (.otb)')),
+                    ButtonSegment(value: false, label: Text('Book only (.bin)')),
+                  ],
+                  selected: {withNotes},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (value) => setSheetState(() => withNotes = value.first),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.share_outlined),
+                title: const Text('Share'),
+                subtitle: const Text('WhatsApp, e-mail, Signal, Quick Share …'),
+                onTap: () => Navigator.pop(sheet, 'share'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.save_alt),
+                title: const Text('Save to …'),
+                subtitle: const Text('Downloads, Google Drive, SD card …'),
+                onTap: () => Navigator.pop(sheet, 'save'),
+              ),
+            ],
+          ),
         ),
       ),
     );
-    if (choice == 'share') await _shareBook();
-    if (choice == 'save') await _saveBook();
+    if (choice == 'share') await _shareBook(withNotes);
+    if (choice == 'save') await _saveBook(withNotes);
   }
 
   /// New Book: an empty White or Black book, as on the desktop. It takes the
   /// place of that side's book in the app, opens at the starting position
   /// and switches to build mode, as an empty book is there to be built.
   Future<void> _newBook() async {
+    _flushNote(); // into the open book, before a new one may replace its file
     final result = await _askNewBook();
     if (result == null || !mounted) return;
     final (side, name) = result;
@@ -520,6 +658,8 @@ class _HomePageState extends State<HomePage> {
       context: context,
       builder: (dialog) => StatefulBuilder(
         builder: (dialog, setDialogState) => AlertDialog(
+          // a tall keyboard may leave too little room: scroll, don't spill
+          scrollable: true,
           title: const Text('New Book'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -588,14 +728,14 @@ class _HomePageState extends State<HomePage> {
 
   /// Share: Android's share menu (WhatsApp, email, Drive, Quick Share ...).
   /// The app's own copy of the book is sent, with every build-mode change.
-  Future<void> _shareBook() async {
+  Future<void> _shareBook(bool withNotes) async {
     final side = _activeBook;
     if (side == null) return;
     try {
-      final name = _exportName(side);
+      final (path, name) = await _exportFile(side, withNotes);
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(settings.bookPath(side)!, mimeType: 'application/octet-stream')],
+          files: [XFile(path, mimeType: 'application/octet-stream')],
           fileNameOverrides: [name],
           subject: name,
         ),
@@ -606,24 +746,237 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Save to: Android's save dialog (Downloads, Drive, SD card ...).
-  Future<void> _saveBook() async {
+  Future<void> _saveBook(bool withNotes) async {
     final side = _activeBook;
     if (side == null) return;
     try {
-      final bytes = await io.File(settings.bookPath(side)!).readAsBytes();
-      final saved = await FilePicker.saveFile(dialogTitle: 'Save Book', fileName: _exportName(side), bytes: bytes);
+      final (path, name) = await _exportFile(side, withNotes);
+      final bytes = await io.File(path).readAsBytes();
+      final saved = await FilePicker.saveFile(dialogTitle: 'Save Book', fileName: name, bytes: bytes);
       if (saved != null) _message('Book saved');
     } catch (error) {
       _message('Could not save the book: $error');
     }
   }
 
+  /// The file to hand out and its name: the book file itself, or an .otb
+  /// package of book and notes written to the cache for the purpose.
+  Future<(String, String)> _exportFile(BookSide side, bool withNotes) async {
+    if (!withNotes) return (settings.bookPath(side)!, _exportName(side));
+    final folder = io.Directory('${(await getTemporaryDirectory()).path}/export');
+    await folder.create(recursive: true);
+    final path = '${folder.path}/book.otb';
+    await CoreBridge.exportPackage(path);
+    return (path, _packageName(side));
+  }
+
+  // --- notes ---------------------------------------------------------
+
+  /// What the note box shows: the training hint in train mode, the note on
+  /// the position otherwise.
+  String get _shownNoteKind => _trainMode ? 'hint' : 'text';
+
+  /// Fills the note box for the board's position, after writing an edit
+  /// still waiting for its timer to the position it was made in.
+  Future<void> _loadNote() async {
+    _flushNote();
+    final request = ++_noteRequest;
+    final line = _line.sublist(0, _ply);
+    final kind = _shownNoteKind;
+    if (_noteLine != null && listEquals(_noteLine, line) && _noteKind == kind && _noteReady) return;
+    setState(() => _noteReady = false);
+    String text;
+    try {
+      text = _activeBook == null ? '' : await CoreBridge.note(line, kind);
+    } catch (error) {
+      text = '';
+    }
+    if (request != _noteRequest || !mounted) return;
+    setState(() {
+      _noteController.text = text;
+      _noteLine = line;
+      _noteKind = kind;
+      _noteReady = true;
+    });
+  }
+
+  void _noteEdited(String _) {
+    _noteTimer?.cancel();
+    _noteTimer = Timer(const Duration(milliseconds: 600), _saveNote);
+  }
+
+  /// The X on the note box: empties it, saved at once; the keyboard stays.
+  void _clearNote() {
+    _noteController.clear();
+    _noteTimer?.cancel();
+    _saveNote();
+  }
+
+  /// Writes an edit still waiting for its timer.
+  void _flushNote() {
+    if (_noteTimer?.isActive ?? false) {
+      _noteTimer!.cancel();
+      _saveNote();
+    }
+  }
+
+  void _saveNote() {
+    final line = _noteLine;
+    if (line == null || !_noteReady || _activeBook == null) return;
+    // Python works through the calls in order: a later read sees this
+    CoreBridge.setNote(line, _noteController.text, _noteKind).catchError((Object error) {
+      _message('Could not save the note: $error');
+    });
+  }
+
+  /// The note box below the book moves, two lines high: tap in and write
+  /// (build mode: the note, train mode: the training hint); view mode shows
+  /// the note. Input that would need a third line is not taken.
+  Widget _noteBox() {
+    final editable = !_viewMode;
+    // the text field's own style (the theme's, with this size): measured
+    // with exactly that, the limit matches the lines on screen
+    final style = Theme.of(context).textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
+    const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 8);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+      child: CompositedTransformTarget(
+        link: _noteLink,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scaler = MediaQuery.textScalerOf(context);
+            bool fits(String text) {
+              // the room for text: what the field's own text renderer has
+              // (less the room it keeps for the cursor); an estimate before
+              // it is laid out
+              final editable = _findEditable(context.findRenderObject());
+              final width = editable != null && editable.hasSize
+                  ? editable.size.width - editable.cursorWidth - 1
+                  : constraints.maxWidth - padding.horizontal - 8;
+              // spaces at the end never wrap: they need room for a letter
+              final measured = text.endsWith(' ') || text.endsWith('\n') ? '${text}x' : text;
+              final painter = TextPainter(
+                text: TextSpan(text: measured, style: style),
+                textDirection: TextDirection.ltr,
+                textScaler: scaler,
+                strutStyle: StrutStyle.fromTextStyle(style),
+              )..layout(maxWidth: width);
+              final lines = painter.computeLineMetrics().length;
+              painter.dispose();
+              return lines <= _noteLines;
+            }
+
+            final field = TextField(
+              controller: _noteController,
+              focusNode: _noteFocus,
+              readOnly: !editable || !_noteReady,
+              showCursor: editable,
+              minLines: _noteLines,
+              maxLines: _noteLines,
+              keyboardType: TextInputType.multiline,
+              textCapitalization: TextCapitalization.sentences,
+              inputFormatters: [_FitFormatter(fits)],
+              onChanged: _noteEdited,
+              onTapOutside: (_) => _noteFocus.unfocus(),
+              style: style,
+              decoration: InputDecoration(
+                hintText: switch (_mode) {
+                  _Mode.build => 'Notes on this position …',
+                  _Mode.view => null, // nothing written: the box stays empty
+                  _Mode.train => 'Training hint for this position …',
+                },
+                filled: true,
+                fillColor: _mode.color.withValues(alpha: 0.10),
+                contentPadding: padding,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: _mode.color.withValues(alpha: 0.6)),
+                ),
+              ),
+            );
+            return field;
+          },
+        ),
+      ),
+    );
+  }
+
+  /// The first time the note box can be written in: a speech bubble above
+  /// it, until "Got it".
+  bool get _showNoteTip =>
+      !settings.noteTipShown && _activeBook != null && !_opening && _buildMode && _transpositions == null && !_menuOpen;
+
+  /// While writing in the note box (and there is text): a small X on its
+  /// upper right corner, mostly above it, that empties the box. Placed on
+  /// the screen's stack (linked to the box), so all of it takes taps.
+  Widget _noteClear() => Positioned(
+    left: 0,
+    top: 0,
+    child: CompositedTransformFollower(
+      link: _noteLink,
+      showWhenUnlinked: false,
+      targetAnchor: Alignment.topRight,
+      followerAnchor: Alignment.bottomRight,
+      offset: const Offset(8, 16), // the circle's lower part over the box, its right edge on the box's
+      child: ListenableBuilder(
+        listenable: Listenable.merge([_noteFocus, _noteController]),
+        builder: (context, _) {
+          if (_viewMode || !_noteFocus.hasFocus || _noteController.text.isEmpty) return const SizedBox.shrink();
+          // a tap on it counts as a tap in the box: the keyboard stays
+          return TextFieldTapRegion(
+            child: Semantics(
+              button: true,
+              label: 'Delete all text',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _clearNote,
+                child: Padding(
+                  padding: const EdgeInsets.all(8), // the target: 56 dp, over whatever is beside it
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _buttonColor,
+                      border: Border.all(color: _mode.color.withValues(alpha: 0.8), width: 2),
+                    ),
+                    child: const Icon(Icons.close, size: 24, color: Color(0xFFFFFFFF)),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
+  Widget _noteTip() => Positioned(
+    left: 0,
+    top: 0,
+    child: CompositedTransformFollower(
+      link: _noteLink,
+      showWhenUnlinked: false,
+      targetAnchor: Alignment.topCenter,
+      followerAnchor: Alignment.bottomCenter,
+      child: _SpeechBubble(
+        text: 'Comment on the current position here',
+        button: 'Got it',
+        onDone: () => setState(() => settings.noteTipShown = true),
+      ),
+    ),
+  );
+
   // --- modes -----------------------------------------------------------
 
   void _setMode(_Mode mode) {
     if (mode == _mode) return;
+    Diagnostics.log('Mode ${mode.name}');
+    _flushNote(); // into the kind of text it was written as
     final wasTraining = _trainMode;
     setState(() => _mode = mode);
+    _loadNote();
     if (mode == _Mode.train) {
       _startTraining();
       return;
@@ -1084,6 +1437,8 @@ class _HomePageState extends State<HomePage> {
       context: context,
       builder: (dialog) => StatefulBuilder(
         builder: (dialog, setDialogState) => AlertDialog(
+          // a tall keyboard may leave too little room: scroll, don't spill
+          scrollable: true,
           title: Text('Weight of ${move.san}'),
           content: TextField(
             controller: controller,
@@ -1367,6 +1722,15 @@ class _HomePageState extends State<HomePage> {
         onTap: () => setState(() => _menuPage = _MenuPage.settings),
       ),
       ListTile(
+        leading: const Icon(Icons.bug_report_outlined),
+        title: const Text('Report a Problem'),
+        subtitle: const Text('Email an error report to Gambit Gear'),
+        onTap: () {
+          _closeMenu();
+          _sendReport();
+        },
+      ),
+      ListTile(
         leading: const Icon(Icons.info_outline),
         title: const Text('About'),
         onTap: () {
@@ -1620,105 +1984,116 @@ class _HomePageState extends State<HomePage> {
     return chars.length > 8 ? '${chars.take(8)}…' : name;
   }
 
-  /// The top line, a status line of tappable fields: the mode, its symbol
-  /// and name (View blue-grey, Build red, Train green; opens the mode
-  /// choice), Stockfish's evaluation (engine on; switches it off), and the
-  /// open book on the right (book symbol, short file name, a white or black
-  /// dot for its side; switches to the other side's book). The space between does nothing.
+  /// The top line, a status line of three tappable fields of the same
+  /// width, evenly spread: the mode, its symbol and name (View blue-grey,
+  /// Build red, Train green; opens the mode choice), the engine symbol and
+  /// Stockfish's evaluation (engine on; switches it off; with the engine
+  /// off its place stays empty), and the open book (a white or a black book
+  /// for its side and the short file name; switches to the other side's
+  /// book).
   Widget _topLine(double height) {
     final evaluation = _engineOn && _autoplay == null ? _evaluation : null;
     final size = height * 0.33;
     final book = _activeBook;
     final target = _switchTarget;
-    // a field: rounded, a faint background, as high as the line allows
-    Widget field({required Widget child, required VoidCallback onTap, required String tooltip, Color? tint}) => Tooltip(
+    // a field: rounded, anthracite as the buttons, as high as a button (the
+    // line's height less its padding), a third of the line's width
+    Widget field({required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
       message: tooltip,
       child: SizedBox(
-        height: height - 8, // the line's height less its padding: 52 / 48 dp, a big target
+        height: height - 8, // the line's height less its padding: 54 / 47 dp, as the buttons
         child: Material(
-          color: (tint ?? Colors.white).withValues(alpha: 0.12),
+          color: _buttonColor,
           borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: size * 0.7),
-              child: Center(widthFactor: 1, child: child),
+              padding: EdgeInsets.symmetric(horizontal: size * 0.4),
+              child: Center(child: child),
             ),
           ),
         ),
       ),
     );
+    // a symbol and a text that is cut with "…" when the field is too narrow
+    Widget content(Widget symbol, String text, TextStyle style) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        symbol,
+        SizedBox(width: size * 0.35),
+        Flexible(
+          child: Text(text, style: style, overflow: TextOverflow.ellipsis, maxLines: 1, softWrap: false),
+        ),
+      ],
+    );
+    const gap = SizedBox(width: 8);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      child: Row(
-        children: [
-          if (book != null)
-            field(
-              tooltip: 'Change Mode',
-              tint: _mode.color,
-              onTap: () => setState(() {
-                _menuOpen = true;
-                _menuPage = _MenuPage.mode;
-              }),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_mode.icon, size: size * 1.25, color: _mode.color),
-                  SizedBox(width: size * 0.4),
-                  Text(
-                    _mode.label,
-                    style: TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
-                  ),
-                ],
-              ),
-            ),
-          if (evaluation != null) ...[
-            const SizedBox(width: 8),
-            field(
-              tooltip: 'Engine off',
-              onTap: _toggleEngine,
-              child: Text(
-                evaluation,
-                style: TextStyle(
-                  fontSize: size,
-                  fontWeight: FontWeight.bold,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-          // the rest of the line; the book on its right, the space before it does nothing
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
+      // without a book only the evaluation (engine on), in the middle
+      child: SizedBox(
+        height: height - 8,
+        child: Row(
+          children: [
+            Expanded(
               child: book == null
-                  ? null
+                  ? const SizedBox.shrink()
+                  : field(
+                      tooltip: 'Change Mode',
+                      onTap: () => setState(() {
+                        _menuOpen = true;
+                        _menuPage = _MenuPage.mode;
+                      }),
+                      child: content(
+                        Icon(_mode.icon, size: size * 1.25, color: _mode.color),
+                        _mode.label,
+                        TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
+                      ),
+                    ),
+            ),
+            gap,
+            Expanded(
+              child: evaluation == null
+                  ? const SizedBox.shrink()
+                  : field(
+                      tooltip: 'Engine off',
+                      onTap: _toggleEngine,
+                      child: content(
+                        // lime and glowing, as the engine button while it runs
+                        Glow(
+                          color: Theme.of(context).colorScheme.primary,
+                          child: ImageIcon(
+                            const AssetImage('assets/engine.png'),
+                            size: size * 1.2,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                        evaluation,
+                        TextStyle(
+                          fontSize: size,
+                          fontWeight: FontWeight.bold,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+            ),
+            gap,
+            Expanded(
+              child: book == null
+                  ? const SizedBox.shrink()
                   : field(
                       tooltip: target != null ? 'Switch to ${target.marker}' : 'Import a White and a Black book first',
                       onTap: () =>
                           target != null ? _activate(target) : _message('Import a White and a Black book first'),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.menu_book, size: size * 1.2, color: const Color(0x99FFFFFF)),
-                          SizedBox(width: size * 0.4),
-                          Flexible(
-                            child: Text(
-                              _shortBookName(settings.bookName(book) ?? book.marker),
-                              style: TextStyle(fontSize: size, color: const Color(0xCCFFFFFF)),
-                              overflow: TextOverflow.ellipsis,
-                              maxLines: 1,
-                            ),
-                          ),
-                          SizedBox(width: size * 0.5),
-                          _SideDot(side: book, size: size * 0.9),
-                        ],
+                      child: content(
+                        _SideBook(side: book, size: size * 1.25),
+                        _shortBookName(settings.bookName(book) ?? book.marker),
+                        TextStyle(fontSize: size, color: const Color(0xCCFFFFFF)),
                       ),
                     ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1797,10 +2172,8 @@ class _HomePageState extends State<HomePage> {
   _Layout _layout = _Layout.normal;
 
   /// The screen, fitted to the room there is. The board always takes the
-  /// full width: the rows around it get smaller first (compact), then the
-  /// top row of buttons goes (its functions stay at hand through the mark
-  /// in the notation line and the long press). If even that doesn't fit
-  /// (e.g. split screen), the whole screen scrolls.
+  /// full width: the rows around it get smaller first (compact, tight).
+  /// If even that doesn't fit (e.g. split screen), the whole screen scrolls.
   Widget _adaptive(BoxConstraints constraints) {
     final width = constraints.maxWidth.clamp(0.0, _maxContentWidth);
     final board = width;
@@ -1813,7 +2186,7 @@ class _HomePageState extends State<HomePage> {
     final content = Center(
       child: SizedBox(
         width: width,
-        height: tooLow ? layout.fixedHeight + board : null,
+        height: tooLow ? layout.fixedHeight + board : constraints.maxHeight,
         child: Column(
           children: [
             Expanded(
@@ -1874,9 +2247,14 @@ class _HomePageState extends State<HomePage> {
                           // the user's turn: how well they know each move
                           showMastery: _position.turn == _userSide,
                         ),
-                      if (_transpositions == null) const Spacer(),
+                      if (_transpositions == null) ...[
+                        if (_activeBook != null && !_opening) _noteBox(),
+                        const Spacer(),
+                      ],
                     ],
                   ),
+                  if (_activeBook != null && !_menuOpen) _noteClear(),
+                  if (_showNoteTip) _noteTip(),
                   if (_menuOpen) Positioned.fill(child: _menuPanel()),
                 ],
               ),
@@ -1887,7 +2265,11 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
-    return tooLow ? SingleChildScrollView(child: content) : content;
+    // Always inside the scroll view, scrolling only when too low: the
+    // keyboard of the note box makes the screen too low, and a scroll view
+    // appearing then would rebuild the note box and close the keyboard. It
+    // also scrolls the note box into view above the keyboard.
+    return SingleChildScrollView(physics: tooLow ? null : const NeverScrollableScrollPhysics(), child: content);
   }
 
   /// Three rows of big buttons in a grid of four, menu, back and forward
@@ -1921,7 +2303,6 @@ class _HomePageState extends State<HomePage> {
     }
 
     final lime = Theme.of(context).colorScheme.primary;
-    final selected = _selected < _bookMoves.length && _autoplay == null ? _bookMoves[_selected] : null;
     // every button but the menu button closes an open menu first
     final layout = _layout;
     Widget button(Widget icon, String tooltip, VoidCallback? onPressed, {Color? color, bool keepsMenu = false}) =>
@@ -1950,30 +2331,10 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         );
-    // an empty place in the grid
-    final gap = Expanded(child: SizedBox(height: layout.button));
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       child: Column(
         children: [
-          if (layout.topRow)
-            Row(
-              children: [
-                gap,
-                gap,
-                if (_buildMode) ...[
-                  button(const Icon(Icons.edit), 'Edit Weight', selected == null ? null : () => _editWeight(selected)),
-                  button(
-                    const Icon(Icons.delete_outline),
-                    'Delete',
-                    selected == null ? null : () => _deleteMove(selected),
-                  ),
-                ] else ...[
-                  gap,
-                  gap,
-                ],
-              ],
-            ),
           Row(
             children: [
               button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
@@ -2051,7 +2412,6 @@ class _Layout {
     required this.stripFont,
     required this.button,
     required this.icon,
-    required this.topRow,
   });
 
   final double status; // status line
@@ -2062,73 +2422,164 @@ class _Layout {
   final double stripFont;
   final double button; // a row of buttons, with its margins
   final double icon;
-  final bool topRow; // the row with Edit Weight / Delete
 
-  double get fixedHeight =>
-      status + notation + gap + strip + (topRow ? 3 : 2) * button + 8; // 8: the button block's padding
+  double get fixedHeight => status + notation + gap + strip + noteBox + 2 * button + 8; // 8: the button block's padding
+
+  /// The note box below the book moves: two lines of [_HomePageState._noteFont]
+  /// and its padding.
+  static const noteBox = 66.0;
 
   /// Most phones, e.g. 20:9 ones with normal display size.
   static const normal = _Layout(
-    status: 60,
+    status: 62,
     notation: 80,
     notationFont: 28,
     gap: 16,
     strip: 72,
     stripFont: 28,
-    button: 64,
+    button: 62,
     icon: 34,
-    topRow: true,
   );
 
   /// Shorter screens: slimmer rows, smaller type.
   static const compact = _Layout(
-    status: 56,
+    status: 55,
     notation: 56,
     notationFont: 22,
     gap: 6,
     strip: 56,
     stripFont: 22,
-    button: 54,
+    button: 55,
     icon: 28,
-    topRow: true,
   );
 
-  /// Short screens (16:9 phones, large display size): also without the top
-  /// row of buttons.
+  /// Short screens (16:9 phones, large display size).
   static const tight = _Layout(
-    status: 56,
+    status: 55,
     notation: 56,
     notationFont: 22,
     gap: 6,
     strip: 56,
     stripFont: 22,
-    button: 54,
+    button: 55,
     icon: 28,
-    topRow: false,
   );
 
   static const all = [normal, compact, tight];
 }
 
-/// The side of a book as a filled circle: white or black, with a grey rim
-/// so that the black one shows on the black background.
-class _SideDot extends StatelessWidget {
-  const _SideDot({required this.side, required this.size});
+/// The open book's side: a white or a black book, outlined in grey so the
+/// black one shows on the dark status line.
+class _SideBook extends StatelessWidget {
+  const _SideBook({required this.side, required this.size});
 
   final BookSide side;
   final double size;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: '${side.marker} book',
-    child: Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
+  Widget build(BuildContext context) {
+    const outline = Color(0xFF9E9E9E);
+    return Semantics(
+      label: '${side.marker} book',
+      child: Icon(
+        Icons.menu_book,
+        size: size,
         color: side == BookSide.white ? const Color(0xFFFFFFFF) : const Color(0xFF000000),
-        border: Border.all(color: const Color(0xFF9E9E9E), width: 1.5),
+        shadows: [
+          for (final (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)])
+            Shadow(color: outline, offset: Offset(dx, dy)),
+        ],
       ),
-    ),
-  );
+    );
+  }
+}
+
+/// The text renderer inside a text field's render tree.
+RenderEditable? _findEditable(RenderObject? node) {
+  if (node == null) return null;
+  if (node is RenderEditable) return node;
+  RenderEditable? found;
+  node.visitChildren((child) => found ??= _findEditable(child));
+  return found;
+}
+
+/// Takes an edit only if the text still fits (the note box's two lines).
+class _FitFormatter extends TextInputFormatter {
+  _FitFormatter(this.fits);
+
+  final bool Function(String text) fits;
+
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) =>
+      newValue.text.length <= oldValue.text.length || fits(newValue.text) ? newValue : oldValue;
+}
+
+/// A lime speech bubble with a tail pointing down, a text and a button.
+class _SpeechBubble extends StatelessWidget {
+  const _SpeechBubble({required this.text, required this.button, required this.onDone});
+
+  final String text;
+  final String button;
+  final VoidCallback onDone;
+
+  static const _tail = 12.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final lime = Theme.of(context).colorScheme.primary;
+    const ink = Color(0xFF1A1A1A);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 320),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Material(
+            color: lime,
+            elevation: 6,
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      text,
+                      style: const TextStyle(color: ink, fontSize: 16, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: onDone,
+                    style: TextButton.styleFrom(foregroundColor: ink),
+                    child: Text(button, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          CustomPaint(size: const Size(_tail * 2, _tail), painter: _TailPainter(lime)),
+        ],
+      ),
+    );
+  }
+}
+
+class _TailPainter extends CustomPainter {
+  _TailPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_TailPainter old) => old.color != color;
 }

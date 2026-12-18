@@ -1,1 +1,1 @@
-Schach-Eröffnungsrepertoire offline aufbauen, erkunden und trainieren.
+Eröffnungsrepertoire aufbauen und trainieren, gespeichert im Polyglot-Format.

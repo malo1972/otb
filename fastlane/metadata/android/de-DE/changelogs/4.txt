@@ -1,0 +1,5 @@
+• Notizen zu jeder Stellung (Baumodus) und Trainingshinweise (Trainingsmodus) in einem Feld unter den Buchzügen
+• Buch mit Notizen als eine .otb-Datei exportieren; .otb-Dateien lassen sich importieren
+• Nach einem Absturz bietet OTB an, einen Fehlerbericht zu mailen (auch im Menü)
+• Trainingsmodus erkennt Rochaden richtig
+• Statuszeile: Engine-Symbol bei der Bewertung, weisses oder schwarzes Buch, drei gleich breite Felder

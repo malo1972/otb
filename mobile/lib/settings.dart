@@ -75,6 +75,10 @@ class Settings {
 
   /// The screen as it was when the app was left (JSON: book side, line,
   /// move shown, mode, board orientation), restored at the next start.
+  /// The speech bubble pointing at the note box was closed with "Got it".
+  bool get noteTipShown => _prefs.getBool('note_tip_shown') ?? false;
+  set noteTipShown(bool v) => _prefs.setBool('note_tip_shown', v);
+
   String? get session => _prefs.getString('session');
   set session(String? v) => v == null ? _prefs.remove('session') : _prefs.setString('session', v);
 }

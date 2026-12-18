@@ -9,12 +9,28 @@ import 'dart:convert';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/services.dart';
 
+import 'diagnostics.dart';
+
 class BookInfo {
-  const BookInfo({required this.color, required this.entries});
+  const BookInfo({required this.color, required this.entries, this.notesProblem});
 
   /// "White", "Black", "Both" or null (book without a color marker)
   final String? color;
   final int entries;
+
+  /// Why the notes file next to the book is not used (another book's notes,
+  /// damaged), or null.
+  final String? notesProblem;
+}
+
+/// A picked file: a Polyglot book, or an .otb package (book with notes).
+class PickedBook {
+  const PickedBook({required this.package, required this.color, this.name, this.notes = 0});
+
+  final bool package;
+  final String? color;
+  final String? name; // a package: the book's file name
+  final int notes; // a package: how many notes it holds
 }
 
 class BookMove {
@@ -40,21 +56,57 @@ class MoveOrder {
 class CoreBridge {
   static const _channel = MethodChannel('otb/core');
 
-  static Future<BookInfo> openBook(String path) async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('open_book', [path]) ?? '{}');
-    return BookInfo(color: json['color'] as String?, entries: json['entries'] as int? ?? 0);
+  /// Calls the core; an error goes into the log (with Python's traceback)
+  /// and on to the caller, who shows it.
+  static Future<String?> _invoke(String method, [List<Object>? args]) async {
+    try {
+      return await _channel.invokeMethod<String>(method, args);
+    } on PlatformException catch (error) {
+      Diagnostics.log('Core error in $method: ${error.message}\n${error.details ?? ''}');
+      rethrow;
+    }
   }
 
-  /// The color marker of a book file, without replacing the open book.
-  static Future<String?> bookColor(String path) async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('book_color', [path]) ?? '{}');
-    return json['color'] as String?;
+  static Future<BookInfo> openBook(String path) async {
+    final json = jsonDecode(await _invoke('open_book', [path]) ?? '{}');
+    return BookInfo(
+      color: json['color'] as String?,
+      entries: json['entries'] as int? ?? 0,
+      notesProblem: json['notes_problem'] as String?,
+    );
   }
+
+  /// What a picked file is, without replacing the open book.
+  static Future<PickedBook> inspectBook(String path) async {
+    final json = await _call('inspect_book', [path]);
+    return PickedBook(
+      package: json['package'] as bool,
+      color: json['color'] as String?,
+      name: json['name'] as String?,
+      notes: json['notes'] as int? ?? 0,
+    );
+  }
+
+  /// Makes a picked file the book at [path]; a package brings its notes.
+  static Future<void> installBook(String picked, String path) => _call('install_book', [picked, path]);
+
+  /// Writes the open book with its notes as one .otb file.
+  static Future<void> exportPackage(String path) => _call('export_package', [path]);
+
+  /// The note ([kind] "text") or the training hint ("hint") on the
+  /// position after [line], or "".
+  static Future<String> note(List<NormalMove> line, String kind) async =>
+      (await _call('note', [_uci(line)]))[kind] as String;
+
+  /// Writes the note ("text") or the training hint ("hint") on the position
+  /// after [line]; "" removes it.
+  static Future<void> setNote(List<NormalMove> line, String text, String kind) =>
+      _call('set_note', [_uci(line), text, kind]);
 
   /// Book moves of the position after [line], most weighted first.
   static Future<List<BookMove>> bookMoves(List<NormalMove> line) async {
     final uci = line.map((m) => m.uci).join(' ');
-    final json = jsonDecode(await _channel.invokeMethod<String>('book_moves', [uci]) ?? '[]') as List;
+    final json = jsonDecode(await _invoke('book_moves', [uci]) ?? '[]') as List;
     return [
       for (final m in json)
         BookMove(
@@ -71,20 +123,20 @@ class CoreBridge {
   /// Erases all training progress of the open book (every mastery to 0);
   /// the number of moves that had any.
   static Future<int> resetMastery() async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('reset_mastery') ?? '{}');
+    final json = jsonDecode(await _invoke('reset_mastery') ?? '{}');
     return json['moves'] as int? ?? 0;
   }
 
   /// Starts training in the position after [line]; the user plays
   /// [userColor] ("White" or "Black").
   static Future<void> trainStart(List<NormalMove> line, String userColor) async {
-    await _channel.invokeMethod<String>('train_start', [line.map((m) => m.uci).join(' '), userColor]);
+    await _invoke('train_start', [line.map((m) => m.uci).join(' '), userColor]);
   }
 
   /// The next step of the line: the other side's move (already played in
   /// the session), the user's turn, or the end of the line.
   static Future<TrainStep> trainNext() async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('train_next') ?? '{}');
+    final json = jsonDecode(await _invoke('train_next') ?? '{}');
     if (json['complete'] == true) return const TrainStep.complete();
     final opponent = json['opponent'] as String?;
     return opponent != null ? TrainStep.opponent(NormalMove.fromUci(opponent)) : const TrainStep.user();
@@ -92,19 +144,19 @@ class CoreBridge {
 
   /// The user's move: right (a book move) or wrong.
   static Future<bool> trainAnswer(NormalMove move) async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('train_answer', [move.uci]) ?? '{}');
+    final json = jsonDecode(await _invoke('train_answer', [move.uci]) ?? '{}');
     return json['right'] == true;
   }
 
   /// The user's book moves for the hint (costs mastery once per move).
   static Future<List<NormalMove>> trainHint() async {
-    final json = jsonDecode(await _channel.invokeMethod<String>('train_hint') ?? '{}');
+    final json = jsonDecode(await _invoke('train_hint') ?? '{}');
     return [for (final m in json['moves'] as List? ?? []) NormalMove.fromUci(m as String)];
   }
 
   /// Back to where the training started, for the next line.
   static Future<void> trainRestart() async {
-    await _channel.invokeMethod<String>('train_restart');
+    await _invoke('train_restart');
   }
 
   // --- build mode: every change is written to the book file at once ------
@@ -112,7 +164,7 @@ class CoreBridge {
   static String _uci(List<NormalMove> line) => line.map((m) => m.uci).join(' ');
 
   static Future<dynamic> _call(String method, List<Object> args) async =>
-      jsonDecode(await _channel.invokeMethod<String>(method, args) ?? 'null');
+      jsonDecode(await _invoke(method, args) ?? 'null');
 
   /// Adds [move] after [line] to the book, or raises its weight by one.
   static Future<void> addMove(List<NormalMove> line, NormalMove move) => _call('add_move', [_uci(line), move.uci]);

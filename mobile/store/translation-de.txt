@@ -4,7 +4,7 @@ App name:
 Opening Tree Builder
 
 Short description:
-Schach-Eröffnungsrepertoire offline aufbauen und erkunden, mit Stockfish.
+Eröffnungsrepertoire aufbauen und trainieren, gespeichert im Polyglot-Format.
 
 Full description:
 Opening Tree Builder (OTB) hält dein Schach-Eröffnungsrepertoire auf dem Telefon: ein Buch für Weiss, eines für Schwarz. Die Bücher sind normale Polyglot-Dateien. Du kannst sie also auch mit der Desktop-App OTB für Windows, Linux und macOS und mit anderen Schachprogrammen verwenden.
