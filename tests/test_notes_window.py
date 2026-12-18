@@ -1,0 +1,121 @@
+"""The desktop app's notes: the note box follows the board; build mode
+writes the note, view mode shows it, train mode shows and writes the
+training hint instead; .otb packages load and export."""
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import chess
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+import tests.adapters  # noqa: F401  (the QApplication)
+import otb
+import otb_core as fmt
+from tests.fixtures import board_after
+
+
+class NotesWindowTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="otb-notes-window-")
+        self.path = os.path.join(self.dir, "W_test.bin")
+        book = fmt.Book.create(self.path, "White")
+        board = chess.Board()
+        for san in ("e4", "e5", "Nf3"):
+            move = board.parse_san(san)
+            book.add_move(board, move)
+            board.push(move)
+        self.w = otb.MainWindow(self.path)
+        self.w.show()
+
+    def tearDown(self):
+        self.w.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def go(self, line):
+        self.w._load_line(board_after(line).move_stack)
+
+    def type_note(self, text):
+        self.w.note_edit.setFocus()
+        self.w.note_edit.setPlainText(text)
+
+    def test_a_note_written_in_build_mode_is_kept(self):
+        self.w._set_mode("BUILD")
+        self.go("e4")
+        self.type_note("Main line")
+        self.go("e4 e5")  # leaving the position writes the note at once
+        self.assertEqual(fmt.Book.open(self.path).note(board_after("e4")), "Main line")
+        self.assertEqual(self.w.note_edit.toPlainText(), "")
+        self.go("e4")
+        self.assertEqual(self.w.note_edit.toPlainText(), "Main line")
+
+    def test_written_after_a_pause(self):
+        self.w._set_mode("BUILD")
+        self.type_note("Start")
+        QTest.qWait(otb.NOTE_SAVE_DELAY_MS + 200)
+        self.assertEqual(fmt.Book.open(self.path).note(chess.Board()), "Start")
+
+    def test_view_mode_reads_only(self):
+        self.assertTrue(self.w.note_edit.isReadOnly())
+        self.w._set_mode("BUILD")
+        self.assertFalse(self.w.note_edit.isReadOnly())
+
+    def test_train_mode_shows_and_writes_the_training_hint(self):
+        self.w._set_mode("BUILD")
+        self.type_note("The note")
+        self.w._set_mode("TRAIN")  # White to move at the start: the user's turn
+        self.assertTrue(self.w.note_edit.isVisible())
+        self.assertFalse(self.w.note_edit.isReadOnly())
+        self.assertEqual(self.w.note_edit.toPlainText(), "")  # the note stays hidden
+        self.type_note("Think of the centre")
+        self.w._set_mode("VIEW")
+        book = fmt.Book.open(self.path)
+        self.assertEqual(book.note(chess.Board()), "The note")
+        self.assertEqual(book.note(chess.Board(), "hint"), "Think of the centre")
+        self.assertEqual(self.w.note_edit.toPlainText(), "The note")
+
+    def test_arrow_keys_edit_the_note_not_the_line(self):
+        self.w._set_mode("BUILD")
+        self.go("e4 e5")
+        self.type_note("ab")
+        QTest.keyClick(self.w.note_edit, Qt.Key.Key_Left)
+        QTest.keyClick(self.w.note_edit, Qt.Key.Key_Home)
+        QTest.keyClicks(self.w.note_edit, "fe")  # f and e are board shortcuts too
+        self.assertEqual(self.w.ply, 2)
+        self.assertEqual(self.w.note_edit.toPlainText(), "feab")
+
+    def test_another_books_notes_warn_and_stay_off(self):
+        other = fmt.Book.create(os.path.join(self.dir, "B_other.bin"), "Black")
+        other.set_note(chess.Board(), "Not yours")
+        shutil.copy(fmt.notes_path(other.path), fmt.notes_path(self.path))
+        with mock.patch.object(QMessageBox, "warning") as warning:
+            w = otb.MainWindow(self.path)
+            QTest.qWait(50)
+        warning.assert_called_once()
+        self.assertIn("B_other.bin", warning.call_args.args[2])
+        self.assertEqual(w.note_edit.toPlainText(), "")
+        w.close()
+
+    def test_export_and_load_a_package(self):
+        self.w._set_mode("BUILD")
+        self.type_note("Start note")
+        package = os.path.join(self.dir, "out.otb")
+        with mock.patch.object(QFileDialog, "getSaveFileName", return_value=(package, "")):
+            self.w._export_package_dialog()
+        folder = os.path.join(self.dir, "books")
+        os.mkdir(folder)
+        otb._settings().setValue("book_folder", folder)
+        try:
+            with mock.patch.object(QFileDialog, "getOpenFileName", return_value=(package, "")):
+                self.w._load_book_dialog("White")
+        finally:
+            otb._settings().remove("book_folder")
+        self.assertEqual(self.w.book.path, os.path.join(folder, "W_test.bin"))
+        self.assertEqual(self.w.book.note(chess.Board()), "Start note")
+
+
+if __name__ == "__main__":
+    unittest.main()

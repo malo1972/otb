@@ -217,5 +217,34 @@ class TrainingSessionTest(WhiteBookTestCase):
         self.assertIsNone(session.opponent_move())
 
 
+
+class CastlingTrainingTest(WhiteBookTestCase):
+    """Polyglot stores castling as king takes rook (e1h1); the user plays
+    the king's two-square move (e1g1), and that must count as right."""
+
+    LINES = ("e4 e5 Nf3 Nc6 Bc4 Bc5 O-O",)
+    BEFORE = "e4 e5 Nf3 Nc6 Bc4 Bc5"
+
+    def test_stored_the_polyglot_way(self):
+        board = board_after(self.BEFORE)
+        entry, move = self.book.moves_at(board)[0]
+        self.assertEqual(chess.square_name(entry.to_square), "h1")
+        self.assertEqual(move.uci(), "e1g1")
+
+    def test_castling_is_right(self):
+        session = fmt.TrainingSession(self.book, chess.WHITE, board_after(self.BEFORE),
+                                      DAY, random.Random(3))
+        self.assertEqual([m.uci() for m in session.hint()], ["e1g1"])
+        self.assertTrue(session.answer(chess.Move.from_uci("e1g1")))
+        self.assertEqual(self.mastery(self.BEFORE, "O-O"), 0)  # after the hint: no point
+
+    def test_king_onto_the_rook_is_castling_too(self):
+        session = fmt.TrainingSession(self.book, chess.WHITE, board_after(self.BEFORE),
+                                      DAY, random.Random(3))
+        self.assertTrue(session.answer(chess.Move.from_uci("e1h1")))
+        self.assertEqual(session.board, board_after(self.BEFORE + " O-O"))
+        self.assertEqual(self.mastery(self.BEFORE, "O-O"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

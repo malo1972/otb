@@ -42,11 +42,14 @@ from otb_core import (  # noqa: E402
     BOOK_COLOR_PREFIXES,
     BOOK_COLORS,
     MAX_WEIGHT,
+    PACKAGE_EXTENSION,
     Book,
     BookEntry,
     TrainingSession,
     decode_move,
+    read_package,
     scan_pgn_players,
+    unpack_package,
 )
 
 from PyQt6.QtCore import (
@@ -60,6 +63,7 @@ from PyQt6.QtCore import (
     QStandardPaths,
     QSize,
     Qt,
+    QUrl,
     QTimer,
     QVariantAnimation,
     pyqtSignal,
@@ -70,6 +74,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QDesktopServices,
     QFont,
     QFontMetricsF,
     QIcon,
@@ -109,6 +114,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QProgressDialog,
     QPushButton,
     QRadioButton,
@@ -124,6 +130,7 @@ from PyQt6.QtWidgets import (
     QWidget,
     QStackedWidget,
     QGraphicsBlurEffect,
+    QGraphicsDropShadowEffect,
     QGraphicsScene,
 )
 
@@ -138,8 +145,10 @@ DEFAULT_COORDINATES = "off"
 # setting; the same as Lichess' slow / normal / fast.
 ANIMATION_SPEEDS_MS = {"Slow": 500, "Medium": 250, "Fast": 120}
 DEFAULT_ANIMATION_SPEED = "Medium"
-RIGHT_PANEL_WIDTH = 280  # constant width for the nav+list panel
+RIGHT_PANEL_WIDTH = 280  # constant width for the nav+list panel, before LIST_TRIM_CHARS
 LINE_PANEL_WIDTH = RIGHT_PANEL_WIDTH  # current-line score sheet + nav buttons, same width as the right panel
+NOTE_SAVE_DELAY_MS = 600  # a note is written this long after the last keystroke
+LIST_TRIM_CHARS = 3  # each list this many characters (of the list font) narrower than the panel width
 DRAG_THRESHOLD = 6  # px of mouse movement before a press counts as a drag
 
 # Engine best move, drawn like Lichess' pale blue engine arrow (#003088 at 24%).
@@ -1490,6 +1499,12 @@ class MetalButton(QPushButton):
         icon_rect.moveCenter(rect.center() + (QPointF(0, 1) if state == "pressed" else QPointF(0, 0)))
         mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
         self.icon().paint(painter, icon_rect.toRect(), Qt.AlignmentFlag.AlignCenter, mode)
+        if self.text():  # a text button (About's OK): silver like the symbols
+            painter.setOpacity(0.45 if state == "disabled" else 1.0)
+            painter.setPen(NAV_BUTTON_ICON_COLOR)
+            painter.setFont(self.font())
+            text_rect = rect.translated(0, 1) if state == "pressed" else rect
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, self.text())
 
 
 class ManualSizeGrip(QWidget):
@@ -2016,6 +2031,7 @@ class LineMoveDelegate(QStyledItemDelegate):
     centered on its own."""
 
     REFERENCE_SAN = "Naxd4"
+    MARGIN = 4  # the least gap between a move and its cell's borders
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
@@ -2025,7 +2041,11 @@ class LineMoveDelegate(QStyledItemDelegate):
         if getattr(opt.widget, "hovered_cell", None) == (index.row(), index.column()):
             painter.fillRect(option.rect, HOVER_ROW_COLOR)  # same grey as the book list's hover
 
+        # the shared indent; a move too long for it (exd8=Q+, Qh8xh7#) moves
+        # left just enough to fit, down to the 4 px margin
         indent = self.indent(opt.rect.width(), opt.fontMetrics)
+        fit = opt.rect.width() - self.MARGIN - math.ceil(opt.fontMetrics.horizontalAdvance(text))
+        indent = max(self.MARGIN, min(indent, fit))
         _draw_item_text(painter, opt, index, indent, text)
         if index.data(LineTable.TRANSPOSITION_ROLE):
             metrics = opt.fontMetrics
@@ -2041,7 +2061,7 @@ class LineMoveDelegate(QStyledItemDelegate):
 
     @classmethod
     def indent(cls, cell_width: int, metrics) -> int:
-        return max(4, (cell_width - metrics.horizontalAdvance(cls.REFERENCE_SAN)) // 2)
+        return max(cls.MARGIN, (cell_width - metrics.horizontalAdvance(cls.REFERENCE_SAN)) // 2)
 
 
 class MoveNumberHeader(QHeaderView):
@@ -2237,37 +2257,120 @@ GLOW_SCALE = 1.5  # a glowing icon's size: the symbol plus room for the glow (se
 LIME = QColor("#d1fe17")  # Gambit Gear's lime: what is switched on, as in the Android app
 
 
+def _framed(sharp: QPixmap, margin: int, ratio: int, glow: bool) -> QPixmap:
+    """sharp (in device pixels) with `margin` device pixels of room around
+    it; glow: with a soft lime glow in that room (two blurred copies under
+    the sharp one), as the Android app shows what is switched on."""
+    image = QImage(sharp.width() + 2 * margin, sharp.height() + 2 * margin,
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    if glow:
+        area = QRectF(0, 0, image.width(), image.height())
+        for radius, opacity in ((6, 0.6), (2, 0.9)):
+            scene = QGraphicsScene()
+            item = scene.addPixmap(sharp)
+            blur = QGraphicsBlurEffect()
+            blur.setBlurRadius(radius * ratio * 2)
+            item.setGraphicsEffect(blur)
+            item.setOffset(margin, margin)
+            painter.setOpacity(opacity)
+            scene.render(painter, area, area)
+        painter.setOpacity(1.0)
+    painter.drawPixmap(margin, margin, sharp)
+    painter.end()
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
+
+
 def _glowing_icon(make_icon, size: int) -> QIcon:
-    """A symbol switched on, as in the Android app: lime, with a soft lime
-    glow around it (two blurred copies under the sharp one). make_icon(size,
-    color) -> QIcon. The icon is GLOW_SCALE times `size`: the glow needs room."""
+    """A symbol switched on: lime, glowing. make_icon(size, color) -> QIcon.
+    The icon is GLOW_SCALE times `size`: the glow needs room."""
     ratio = 2
-    margin = size // 4
-    full = size + 2 * margin
     # made at device size, all drawing below is in device pixels
     sharp = make_icon(size * ratio, LIME).pixmap(QSize(size * ratio, size * ratio), 1.0)
     sharp.setDevicePixelRatio(1)
     if sharp.width() != size * ratio:
         sharp = sharp.scaled(size * ratio, size * ratio, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
-    image = QImage(full * ratio, full * ratio, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    for radius, opacity in ((6, 0.6), (2, 0.9)):
-        scene = QGraphicsScene()
-        item = scene.addPixmap(sharp)
-        blur = QGraphicsBlurEffect()
-        blur.setBlurRadius(radius * ratio * 2)
-        item.setGraphicsEffect(blur)
-        item.setOffset(margin * ratio, margin * ratio)
-        painter.setOpacity(opacity)
-        scene.render(painter, QRectF(0, 0, full * ratio, full * ratio), QRectF(0, 0, full * ratio, full * ratio))
-    painter.setOpacity(1.0)
-    painter.drawPixmap(margin * ratio, margin * ratio, sharp)
+    return QIcon(_framed(sharp, size // 4 * ratio, ratio, glow=True))
+
+
+HINT_GLYPH_STEP = 0.55  # the Hint button's three question marks, this far apart (of their height)
+
+
+def hint_icon_size(size: int) -> QSize:
+    """The Hint button's icon: three question marks plus room for the glow,
+    the same whether it glows or not, so the button keeps its size."""
+    width = round(size * (1 + 2 * HINT_GLYPH_STEP))
+    return QSize(width + 2 * (size // 4), size + 2 * (size // 4))
+
+
+def _hint_icon(size: int, lit: bool) -> QIcon:
+    """Three question marks side by side; lit: lime and glowing."""
+    ratio = 2
+    width = round(size * (1 + 2 * HINT_GLYPH_STEP))
+    sharp = QPixmap(width * ratio, size * ratio)
+    sharp.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(sharp)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(ratio, ratio)
+    for i in range(3):
+        _paint_icon(painter, "hint", QRectF(i * HINT_GLYPH_STEP * size, 0, size, size),
+                    LIME if lit else NAV_BUTTON_ICON_COLOR)
     painter.end()
-    pixmap = QPixmap.fromImage(image)
-    pixmap.setDevicePixelRatio(ratio)
-    return QIcon(pixmap)
+    return QIcon(_framed(sharp, size // 4 * ratio, ratio, glow=lit))
+
+
+class LinkLabel(QLabel):
+    """A link in lime that glows on hover, as the app shows what is lit.
+    Always on black (the About box), where lime reads well."""
+
+    def __init__(self, text: str, url: str, parent=None):
+        super().__init__(text, parent)
+        self.url = url
+        self.setToolTip(url)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setStyleSheet(f"color: {LIME.name()};")
+
+    def _glow(self, on: bool):
+        if on:
+            glow = QGraphicsDropShadowEffect(self)
+            glow.setOffset(0, 0)
+            glow.setBlurRadius(16)
+            glow.setColor(LIME)
+            self.setGraphicsEffect(glow)
+        else:
+            self.setGraphicsEffect(None)
+
+    def enterEvent(self, event):
+        self._glow(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._glow(False)
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event):
+        self._glow(True)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._glow(False)
+        super().focusOutEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            QDesktopServices.openUrl(QUrl(self.url))
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            QDesktopServices.openUrl(QUrl(self.url))
+        else:
+            super().keyPressEvent(event)
 
 
 class IconField(StatusField):
@@ -2359,6 +2462,30 @@ def _short_book_name(path: str) -> str:
     if name.lower().endswith(".bin"):
         name = name[:-4]
     return name if len(name) <= 8 else name[:8] + "…"
+
+
+class NoteEdit(QPlainTextEdit):
+    """The note on the board's position, a few lines of plain text below the
+    lists: editable in build mode, read-only in view mode; in train mode the
+    position's training hint, editable."""
+
+    LINES = 4
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTabChangesFocus(True)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        metrics = self.fontMetrics()
+        margins = self.contentsMargins()
+        height = (metrics.lineSpacing() * self.LINES + 2 * self.document().documentMargin()
+                  + margins.top() + margins.bottom())
+        self.setFixedHeight(round(height))
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.clearFocus()  # back to the board and its keys
+            return
+        super().keyPressEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -2471,7 +2598,7 @@ class MainWindow(QMainWindow):
         self.btn_hint = MetalButton()
         self.btn_hint.setStyleSheet(NAV_BUTTON_STYLE)
         self.btn_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_hint.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
+        self.btn_hint.setIconSize(hint_icon_size(NAV_ICON_SIZE))
         self.btn_hint.setToolTip("Hint: show your book moves (H)")
         self.btn_hint.clicked.connect(self._toggle_hint)
         self._show_hint_lit(False)
@@ -2499,13 +2626,25 @@ class MainWindow(QMainWindow):
         lists.setVerticalSpacing(spacing)
         lists.addWidget(SeparatorFrame(self.line_table), 0, 0, 1, 2)
         lists.addWidget(self.right_stack, 0, 2, 1, 2)
+        # the note on the position, below the buttons (see _show_note)
+        self.note_edit = NoteEdit()
+        self.note_edit.textChanged.connect(self._note_edited)
+        self._note_board: chess.Board | None = None  # the position the note edit shows
+        self._note_shown: tuple[str, bool] | None = None  # (kind, editable) it shows
+        self._note_loading = False  # setPlainText is not an edit
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.setInterval(NOTE_SAVE_DELAY_MS)
+        self._note_timer.timeout.connect(self._save_note)
+        lists.addWidget(self.note_edit, 2, 0, 1, 4)
         for column, btn in enumerate((self.btn_start, self.btn_back, self.btn_forward, self.btn_end)):
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # all four equally wide
             lists.addWidget(btn, 1, column)
             lists.setColumnStretch(column, 1)
         lists_widget = QWidget()
         lists_widget.setLayout(lists)
-        lists_widget.setFixedWidth(LINE_PANEL_WIDTH + spacing + RIGHT_PANEL_WIDTH)
+        trim = LIST_TRIM_CHARS * QFontMetricsF(list_font).averageCharWidth()
+        lists_widget.setFixedWidth(round(LINE_PANEL_WIDTH + spacing + RIGHT_PANEL_WIDTH - 2 * trim))
 
         central = QWidget()
         layout = QHBoxLayout(central)
@@ -2675,6 +2814,10 @@ class MainWindow(QMainWindow):
         new_action.triggered.connect(lambda: self._new_book_dialog())
         file_menu.addAction(new_action)
 
+        export_action = QAction("Export Book with Notes…", self)
+        export_action.triggered.connect(self._export_package_dialog)
+        file_menu.addAction(export_action)
+
         book_color_action = QAction("Set Book Color", self)
         book_color_action.triggered.connect(self._book_color_dialog)
         file_menu.addAction(book_color_action)
@@ -2775,24 +2918,78 @@ class MainWindow(QMainWindow):
         box.exec()
 
     def _show_about(self):
-        box = QMessageBox(self)
-        box.setWindowTitle("About")
-        box.setTextFormat(Qt.TextFormat.RichText)
-        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        box.setText(
-            f"<h3>Opening Tree Builder</h3>"
-            f"<p>Version {APP_VERSION}</p>"
-            "<p>Free and open-source software, licensed under the "
-            '<a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU&nbsp;GPL&nbsp;v3</a>.<br>'
-            "You may use, share and modify it free of charge.</p>"
-            '<p>Engine evaluation by <a href="https://stockfishchess.org">Stockfish</a>, '
-            "also licensed under the GNU&nbsp;GPL&nbsp;v3.</p>"
-            "<hr>"
-            "<p>For open-source chess broadcasting hard- and software, tournaments and more visit:</p>"
-            '<p style="font-size: x-large;">'
-            '<a href="https://www.gambitgear.ch">www.gambitgear.ch</a></p>'
-        )
-        box.exec()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("About")
+        # always black, in light mode too: the lime links and the black
+        # metal button belong on black, as on the website and in the app
+        palette = dialog.palette()
+        for role, color in ((QPalette.ColorRole.Window, "#000000"),
+                            (QPalette.ColorRole.WindowText, "#e6e6e6"),
+                            (QPalette.ColorRole.Mid, "#3a3a3a"),
+                            (QPalette.ColorRole.Dark, "#3a3a3a"),
+                            (QPalette.ColorRole.Light, "#3a3a3a"),
+                            (QPalette.ColorRole.ToolTipBase, "#1e1e1e"),
+                            (QPalette.ColorRole.ToolTipText, "#e6e6e6")):
+            palette.setColor(role, QColor(color))
+        dialog.setPalette(palette)
+        dialog.setAutoFillBackground(True)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(6)
+
+        def line(*parts, size: float | None = None) -> QHBoxLayout:
+            """A line of text and links: parts are str or (text, url)."""
+            row = QHBoxLayout()
+            row.setSpacing(0)
+            space = dialog.fontMetrics().horizontalAdvance(" ")
+            for i, part in enumerate(parts):
+                if i and not (isinstance(part, str) and part[:1] in ".,"):
+                    row.addSpacing(space)
+                label = LinkLabel(*part) if isinstance(part, tuple) else QLabel(part)
+                if size:
+                    font = label.font()
+                    font.setPointSizeF(font.pointSizeF() * size)
+                    label.setFont(font)
+                row.addWidget(label)
+            row.addStretch()
+            return row
+
+        title = QLabel("Opening Tree Builder")
+        title_font = title.font()
+        title_font.setBold(True)
+        title_font.setPointSizeF(title_font.pointSizeF() * 1.3)
+        title.setFont(title_font)
+        layout.addWidget(title)
+        layout.addSpacing(4)
+        layout.addWidget(QLabel(f"Version {APP_VERSION}"))
+        layout.addSpacing(8)
+        layout.addLayout(line("Free and open-source software, licensed under the",
+                              ("GNU GPL v3", "https://www.gnu.org/licenses/gpl-3.0.html"), "."))
+        layout.addWidget(QLabel("You may use, share and modify it free of charge."))
+        layout.addSpacing(8)
+        layout.addLayout(line("Engine evaluation by", ("Stockfish", "https://stockfishchess.org"),
+                              ", also licensed under the GNU GPL v3."))
+        layout.addSpacing(8)
+        rule = QFrame()
+        rule.setFrameShape(QFrame.Shape.HLine)
+        rule.setFrameShadow(QFrame.Shadow.Sunken)
+        layout.addWidget(rule)
+        layout.addSpacing(8)
+        layout.addWidget(QLabel("For open-source chess broadcasting hard- and software, "
+                                "tournaments and more visit:"))
+        layout.addSpacing(4)
+        layout.addLayout(line(("www.gambitgear.ch", "https://www.gambitgear.ch"), size=1.6))
+        layout.addSpacing(12)
+        ok = MetalButton()
+        ok.setText("OK")
+        ok.setMinimumSize(96, 34)
+        ok.setDefault(True)
+        ok.clicked.connect(dialog.accept)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(ok)
+        layout.addLayout(buttons)
+        dialog.exec()
 
     NO_ENGINE_HINT = "Stockfish was not found."
 
@@ -2856,10 +3053,16 @@ class MainWindow(QMainWindow):
     def _load_book_dialog(self, side: str):
         """File > Load White / Black Book: a book file becomes the book of that side."""
         path, _ = QFileDialog.getOpenFileName(
-            self, f"Load {side} Book", self._book_folder(), "Polyglot books (*.bin);;All files (*)"
+            self, f"Load {side} Book", self._book_folder(),
+            f"Books (*.bin *{PACKAGE_EXTENSION});;Polyglot books (*.bin);;"
+            f"Books with notes (*{PACKAGE_EXTENSION});;All files (*)",
         )
         if not path:
             return
+        if path.lower().endswith(PACKAGE_EXTENSION):
+            path = self._unpack_package(path, f"Load {side} Book")
+            if path is None:
+                return
         other = "Black" if side == "White" else "White"
         try:
             color = Book.open(path).color
@@ -2877,6 +3080,113 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
         self._activate_book(side, path)
+
+    def _unpack_package(self, package: str, title: str) -> str | None:
+        """Unpacks an .otb file (book and notes) into the book folder and
+        returns the book's path; None if it can't be read or the user keeps
+        the book already there."""
+        try:
+            manifest, _, _ = read_package(package)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, title, f"Could not open {os.path.basename(package)}:\n{error}")
+            return None
+        name = os.path.basename(str(manifest.get("name") or ""))
+        name = re.sub(r'[/\\:*?"<>|]', "_", name).strip(". ")
+        if not name:
+            name = os.path.splitext(os.path.basename(package))[0]
+        if not name.lower().endswith(".bin"):
+            name += ".bin"
+        target = os.path.join(self._book_folder(), name)
+        if os.path.exists(target):
+            reply = QMessageBox.question(
+                self, title,
+                f"There is already a book {name} in {self._book_folder()}.\n"
+                "Replace it, and its notes, with the book from the package?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return None
+        if os.path.abspath(target) == os.path.abspath(self.book.path):
+            self._flush_note()
+        try:
+            unpack_package(package, target)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, title, f"Could not unpack {os.path.basename(package)}:\n{error}")
+            return None
+        return target
+
+    def _export_package_dialog(self):
+        """File > Export Book with Notes: the open book and its notes as one
+        .otb file, to pass the book on without losing the notes."""
+        self._flush_note()
+        base = os.path.splitext(os.path.basename(self.book.path))[0]
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Book with Notes", os.path.join(self._book_folder(), base + PACKAGE_EXTENSION),
+            f"Books with notes (*{PACKAGE_EXTENSION})",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(PACKAGE_EXTENSION):
+            path += PACKAGE_EXTENSION
+        try:
+            self.book.export_package(path)
+        except OSError as error:
+            QMessageBox.warning(self, "Export Book with Notes", f"Could not write {path}:\n{error}")
+            return
+        self.status_label.setText(f"Exported to {os.path.basename(path)}")
+
+    # --- notes ----------------------------------------------------------
+
+    def _note_kind(self) -> str:
+        """What the note box shows: the training hint in train mode, the
+        note on the position otherwise."""
+        return "hint" if self.mode == "TRAIN" else "text"
+
+    def _show_note(self):
+        """The note box follows the board: a pending edit goes to the
+        position it was written for, then the board's text is shown. Build
+        mode writes the note, view mode shows it, train mode shows and
+        writes the training hint instead (the note may give answers away)."""
+        kind = self._note_kind()
+        editable = self.mode != "VIEW"
+        if self._note_board is not None and self._note_board == self.board and \
+                self._note_shown == (kind, editable):
+            return  # same position: keep the cursor where it is
+        self._flush_note()
+        self._note_board = self.board.copy(stack=False)
+        self._note_shown = (kind, editable)
+        self._note_loading = True
+        self.note_edit.setPlainText(self.book.note(self.board, kind))
+        self._note_loading = False
+        self.note_edit.setReadOnly(not editable)
+        self.note_edit.setPlaceholderText({
+            "BUILD": "Notes on this position…",
+            "VIEW": "No notes on this position (write them in Build mode).",
+            "TRAIN": "Training hint for this position…",
+        }[self.mode])
+
+    def _note_edited(self):
+        if not self._note_loading:
+            self._note_timer.start()
+
+    def _flush_note(self):
+        """Writes an edit still waiting for its timer."""
+        if self._note_timer.isActive():
+            self._note_timer.stop()
+            self._save_note()
+
+    def _save_note(self):
+        if self._note_board is None or self._note_shown is None or not self._note_shown[1]:
+            return
+        try:
+            self.book.set_note(self._note_board, self.note_edit.toPlainText(), self._note_shown[0])
+        except OSError as error:
+            QMessageBox.warning(self, "Notes", f"Could not save the note:\n{error}")
+
+    def _warn_notes_problem(self):
+        if self.book.notes_problem:
+            QMessageBox.warning(self, "Notes", self.book.notes_problem)
 
     def _reset_training(self):
         """File > Reset Training Progress: every move of the open book back
@@ -2946,6 +3256,8 @@ class MainWindow(QMainWindow):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return False
+        self._flush_note()  # into the open book, before a new one may replace its file
+        self._note_board = None
         try:
             Book.create(path, color)
         except OSError as error:
@@ -3047,8 +3359,13 @@ class MainWindow(QMainWindow):
             progress.setValue(int(fraction * 1000))
             QApplication.processEvents()
 
+        if hasattr(self, "note_edit"):
+            self._flush_note()  # into the book it was written for
+            self._note_board = None
         self.book = Book.open(path, report)
         progress.close()
+        if self.book.notes_problem:
+            QTimer.singleShot(0, self._warn_notes_problem)  # after the window is up
 
     def _search_fen(self, fen: str) -> str:
         """FenSearchDialog callback: jumps the board to the position if the
@@ -3218,12 +3535,7 @@ class MainWindow(QMainWindow):
 
     def _show_hint_lit(self, lit: bool):
         """The Hint button glows lime while the hint is shown, as in the Android app."""
-        if lit:
-            self.btn_hint.setIcon(_glowing_icon(lambda size, color: _material_icon("hint", color, size), NAV_ICON_SIZE))
-            self.btn_hint.setIconSize(QSize(round(NAV_ICON_SIZE * GLOW_SCALE), round(NAV_ICON_SIZE * GLOW_SCALE)))
-        else:
-            self.btn_hint.setIcon(_material_icon("hint", NAV_BUTTON_ICON_COLOR, NAV_ICON_SIZE))
-            self.btn_hint.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
+        self.btn_hint.setIcon(_hint_icon(NAV_ICON_SIZE, lit))
 
     def _rebuild_board(self):
         self.board = chess.Board()
@@ -3326,6 +3638,7 @@ class MainWindow(QMainWindow):
             _settings().remove("session")  # unreadable: start afresh
 
     def closeEvent(self, event):
+        self._flush_note()
         self._save_session()
         if not (self.isMaximized() or self.isFullScreen()):
             _settings().setValue("window_size", self.size())
@@ -3520,6 +3833,7 @@ class MainWindow(QMainWindow):
         self._set_evaluation("")  # stale until the engine reports for the new position
         self._populate_move_list()
         self._update_line_table()
+        self._show_note()
         self._update_status()
         self.board_widget.redraw()
         self.btn_start.setEnabled(self.ply > 0)

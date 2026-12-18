@@ -22,10 +22,13 @@ shared by the desktop app (otb.py) and other front ends."""
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import random
 import re
 import struct
+import tempfile
+import zipfile
 from collections import deque
 from dataclasses import dataclass
 
@@ -48,6 +51,12 @@ CODE_TO_PROMO = {v: k for k, v in PROMO_TO_CODE.items()}
 COLOR_MARKER_MAGIC = 0x4F544231  # "OTB1"
 BOOK_COLORS = {1: "White", 2: "Black", 3: "Both"}  # marker weight -> color
 BOOK_COLOR_PREFIXES = {"White": "W_", "Black": "B_", "Both": "WB_"}  # file name prefix of new books
+
+# A book's ID, given when it gets its first note: a second key-0 entry, its
+# move and weight fields holding a random 32-bit number, its learn field
+# BOOK_ID_MAGIC. The notes file carries the same ID, so notes never show
+# with a book they were not written for (see Book.notes).
+BOOK_ID_MAGIC = 0x4F544249  # "OTBI"
 
 MAX_WEIGHT = 0xFFFF  # polyglot stores the weight as an unsigned 16-bit value
 
@@ -127,46 +136,76 @@ def encode_move(board: chess.Board, move: chess.Move) -> tuple[int, int, int]:
     return move.from_square, to_square, PROMO_TO_CODE[move.promotion]
 
 
+def standard_move(board: chess.Board, move: chess.Move) -> chess.Move:
+    """Castling as the king's two-square move (e1g1, e1c1). python-chess
+    also takes king-captures-rook (e1h1) as castling, and Polyglot books
+    store it that way; everything the book hands out or compares uses
+    this one form."""
+    if board.is_castling(move):
+        rank = chess.square_rank(move.from_square)
+        file = 6 if board.is_kingside_castling(move) else 2
+        return chess.Move(move.from_square, chess.square(file, rank))
+    return move
+
+
 def decode_move(board: chess.Board, entry: BookEntry) -> chess.Move | None:
     """BookEntry -> legal chess.Move on the given board, or None if it no
     longer applies. Undoes Polyglot's king-captures-rook castling quirk."""
     promo = CODE_TO_PROMO.get(entry.promotion)
     move = chess.Move(entry.from_square, entry.to_square, promotion=promo)
-    if move in board.legal_moves:
-        return move
-    piece = board.piece_at(entry.from_square)
-    if piece and piece.piece_type == chess.KING:
-        rank = chess.square_rank(entry.from_square)
-        if entry.to_square == chess.square(7, rank):
-            alt = chess.Move(entry.from_square, chess.square(6, rank))
-            if alt in board.legal_moves:
-                return alt
-        if entry.to_square == chess.square(0, rank):
-            alt = chess.Move(entry.from_square, chess.square(2, rank))
-            if alt in board.legal_moves:
-                return alt
-    return None
+    if move not in board.legal_moves:
+        return None
+    return standard_move(board, move)
 
 
-def load_book(path: str) -> tuple[list[BookEntry], str | None]:
-    """Returns the entries and the repertoire color ("White", "Black",
-    "Both"), or None if the book has no color marker."""
+def _write_atomic(path: str, data: bytes) -> None:
+    """Writes the whole file or nothing: a temporary file next to it, then
+    renamed over it, so a crash or a full disk never leaves half a file."""
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, temp = tempfile.mkstemp(dir=folder, prefix=".otb-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def read_book_file(path: str) -> tuple[list[BookEntry], str | None, int | None]:
+    """The entries, the repertoire color ("White", "Black", "Both"; None
+    without a color marker) and the book ID (None if it has none)."""
     entries: list[BookEntry] = []
-    color = None
+    color = book_id = None
     try:
         with open(path, "rb") as f:
             data = f.read()
     except FileNotFoundError:
-        return entries, color
+        return entries, color, book_id
     for offset in range(0, len(data) - 15, 16):
         key, mv, weight, learn = struct.unpack_from(">QHHI", data, offset)
         if key == 0 and learn == COLOR_MARKER_MAGIC:
             color = BOOK_COLORS.get(weight)
             continue
+        if key == 0 and learn == BOOK_ID_MAGIC:
+            book_id = (mv << 16) | weight
+            continue
         to_sq = mv & 0x3F
         from_sq = (mv >> 6) & 0x3F
         promo = (mv >> 12) & 0x7
         entries.append(BookEntry(key, from_sq, to_sq, promo, weight, learn))
+    return entries, color, book_id
+
+
+def load_book(path: str) -> tuple[list[BookEntry], str | None]:
+    """Returns the entries and the repertoire color ("White", "Black",
+    "Both"), or None if the book has no color marker."""
+    entries, color, _ = read_book_file(path)
     return entries, color
 
 
@@ -174,15 +213,21 @@ def _pack_entry(e: BookEntry) -> bytes:
     return struct.pack(">QHHI", e.key, (e.promotion << 12) | (e.from_square << 6) | e.to_square, e.weight, e.learn)
 
 
-def save_book(path: str, entries: list[BookEntry], color: str | None = None) -> None:
-    ordered = sorted(entries, key=lambda e: e.key)
-    marker = b""
+def _marker_records(color: str | None, book_id: int | None) -> bytes:
+    """The key-0 entries in front of the moves: color marker, then book ID."""
+    records = b""
     if color is not None:
         weight = next(w for w, name in BOOK_COLORS.items() if name == color)
-        marker = struct.pack(">QHHI", 0, 0, weight, COLOR_MARKER_MAGIC)
-    data = marker + b"".join(map(_pack_entry, ordered))
-    with open(path, "wb") as f:
-        f.write(data)
+        records += struct.pack(">QHHI", 0, 0, weight, COLOR_MARKER_MAGIC)
+    if book_id is not None:
+        records += struct.pack(">QHHI", 0, book_id >> 16, book_id & 0xFFFF, BOOK_ID_MAGIC)
+    return records
+
+
+def save_book(path: str, entries: list[BookEntry], color: str | None = None,
+              book_id: int | None = None) -> None:
+    ordered = sorted(entries, key=lambda e: e.key)
+    _write_atomic(path, _marker_records(color, book_id) + b"".join(map(_pack_entry, ordered)))
 
 
 def patch_book(path: str, entry: BookEntry, is_new: bool, records_before: int) -> bool:
@@ -215,8 +260,7 @@ def patch_book(path: str, entry: BookEntry, is_new: bool, records_before: int) -
     record = _pack_entry(entry)
     end = bisect(after_equal=True)  # a stable sort puts a new entry last among its key
     if is_new:
-        with open(path, "wb") as f:
-            f.write(data[:end * 16] + record + data[end * 16:])
+        _write_atomic(path, data[:end * 16] + record + data[end * 16:])
         return True
     for i in range(bisect(after_equal=False), end):
         if data[i * 16:i * 16 + 10] == record[:10]:  # same key and move
@@ -251,6 +295,134 @@ def scan_pgn_players(path: str) -> dict[str, list[int]]:
 
 
 # --------------------------------------------------------------------------
+# Notes: two texts per position, in a JSON file next to the book
+# (Najdorf.bin -> Najdorf.notes.json), keyed by the position's Polyglot key
+# like the book itself, so a note always belongs to a position, whatever
+# the move order: the note (written in build mode, shown in view mode) and
+# the training hint (written and shown in train mode). The file carries the book's ID; notes whose ID is not the
+# book's are not shown (Book.notes_problem says why).
+#
+# Package: book and notes in one file for passing a book on, a zip with the
+# extension .otb holding book.bin, notes.json (if there are notes) and
+# otb.json (what the package is).
+# --------------------------------------------------------------------------
+
+NOTES_FORMAT = "otb-notes"
+PACKAGE_FORMAT = "otb-package"
+FORMAT_VERSION = 1
+PACKAGE_EXTENSION = ".otb"
+MAX_PACKAGE_MEMBER = 256 * 1024 * 1024  # an unpacked book or notes file larger than this is refused
+NOTE_KINDS = ("text", "hint")  # the texts of a position: its note and its training hint
+
+
+@dataclass(frozen=True)
+class Note:
+    """The texts on one position: text (the note) and hint (for training)."""
+    fen: str
+    text: str = ""
+    hint: str = ""
+
+    def get(self, kind: str) -> str:
+        return self.text if kind == "text" else self.hint
+
+
+def notes_path(book_path: str) -> str:
+    """The notes file belonging to a book file."""
+    base, ext = os.path.splitext(book_path)
+    return (base if ext.lower() == ".bin" else book_path) + ".notes.json"
+
+
+def format_book_id(book_id: int | None) -> str | None:
+    return None if book_id is None else f"{book_id:08x}"
+
+
+def _notes_json(notes: dict[int, Note], book_id: int | None, name: str, color: str | None) -> bytes:
+    document = {
+        "format": NOTES_FORMAT,
+        "version": FORMAT_VERSION,
+        "book_id": format_book_id(book_id),
+        "book": name,
+        "color": color,
+        "notes": {f"{key:016x}": {"fen": note.fen,
+                                   **{kind: note.get(kind) for kind in NOTE_KINDS if note.get(kind)}}
+                  for key, note in sorted(notes.items())},
+    }
+    return (json.dumps(document, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+
+
+def parse_notes(data: bytes) -> tuple[str | None, dict, dict[int, Note]]:
+    """A notes file -> (its book ID, its header, key -> Note).
+    Raises ValueError if it is not a notes file OTB can read."""
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"not a notes file: {error}") from None
+    if not isinstance(document, dict) or document.get("format") != NOTES_FORMAT:
+        raise ValueError("not a notes file")
+    if not isinstance(document.get("version"), int) or document["version"] > FORMAT_VERSION:
+        raise ValueError("notes file of a newer OTB version")
+    notes: dict[int, Note] = {}
+    raw = document.get("notes")
+    if not isinstance(raw, dict):
+        raise ValueError("notes file without notes")
+    for key, note in raw.items():
+        try:
+            texts = {kind: note.get(kind, "") for kind in NOTE_KINDS}
+            texts = {kind: text if isinstance(text, str) and text.strip() else "" for kind, text in texts.items()}
+            if any(texts.values()):
+                notes[int(key, 16)] = Note(str(note.get("fen", "")), **texts)
+        except (AttributeError, TypeError, ValueError):
+            continue  # one damaged note: skip it, keep the others
+    book_id = document.get("book_id")
+    return (book_id if isinstance(book_id, str) else None), document, notes
+
+
+def read_package(path: str) -> tuple[dict, bytes, bytes | None]:
+    """An .otb file -> (its otb.json, book.bin, notes.json or None).
+    Raises ValueError if it is not a package OTB can read."""
+    try:
+        with zipfile.ZipFile(path) as package:
+            names = set(package.namelist())
+            if "otb.json" not in names or "book.bin" not in names:
+                raise ValueError("not an OTB book package")
+
+            def member(name: str) -> bytes:
+                if package.getinfo(name).file_size > MAX_PACKAGE_MEMBER:
+                    raise ValueError(f"{name} is too large")
+                return package.read(name)
+
+            manifest = json.loads(member("otb.json").decode("utf-8"))
+            book_data = member("book.bin")
+            notes_data = member("notes.json") if "notes.json" in names else None
+    except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError, KeyError) as error:
+        raise ValueError(f"not an OTB book package ({error})") from None
+    if not isinstance(manifest, dict) or manifest.get("format") != PACKAGE_FORMAT:
+        raise ValueError("not an OTB book package")
+    if not isinstance(manifest.get("version"), int) or manifest["version"] > FORMAT_VERSION:
+        raise ValueError("book package of a newer OTB version")
+    if len(book_data) % 16:
+        raise ValueError("the book in the package is damaged")
+    if notes_data is not None:
+        parse_notes(notes_data)  # raises ValueError if damaged
+    return manifest, book_data, notes_data
+
+
+def unpack_package(path: str, book_path: str) -> dict:
+    """Writes the book of an .otb file to book_path and its notes next to it.
+    A notes file already there belonged to the book being replaced: it is
+    replaced too, or removed if the package has no notes, so the book never
+    meets notes that are not its own. Returns the otb.json."""
+    manifest, book_data, notes_data = read_package(path)
+    _write_atomic(book_path, book_data)
+    target = notes_path(book_path)
+    if notes_data is not None:
+        _write_atomic(target, notes_data)
+    elif os.path.exists(target):
+        os.unlink(target)
+    return manifest
+
+
+# --------------------------------------------------------------------------
 # The book: entries, their caches, and every change to them. Every change is
 # written to the file at once (build mode has no "save" step).
 # --------------------------------------------------------------------------
@@ -259,10 +431,17 @@ START_KEY = chess.polyglot.zobrist_hash(chess.Board())
 
 
 class Book:
-    def __init__(self, path: str, entries: list[BookEntry] | None = None, color: str | None = None):
+    def __init__(self, path: str, entries: list[BookEntry] | None = None, color: str | None = None,
+                 book_id: int | None = None):
         self.path = path
         self.entries: list[BookEntry] = entries if entries is not None else []
         self.color = color  # "White", "Black", "Both" or None (no marker yet)
+        self.book_id = book_id  # given with the first note; None until then
+        # position key -> its note and training hint, from the notes file next to the book
+        self.notes: dict[int, Note] = {}
+        # why the notes file next to the book is not used (another book's
+        # notes, unreadable), for a warning; None if all is well
+        self.notes_problem: str | None = None
         self._key_index: dict[int, list[BookEntry]] | None = None  # see _entries_by_key
         self._transposition_cache: set[int] | None = None  # see transposition_keys
         self._transposition_state: tuple[dict[int, int], set[int]] | None = None
@@ -271,24 +450,144 @@ class Book:
     def open(cls, path: str, report=None) -> Book:
         """Loads the book file (a missing file is an empty book).
         report(fraction_done) is called now and then while it is prepared."""
-        entries, color = load_book(path)
-        book = cls(path, entries, color)
+        entries, color, book_id = read_book_file(path)
+        book = cls(path, entries, color, book_id)
+        book._load_notes()
         book._backfill_resulting_keys(report)
         return book
 
     @classmethod
     def create(cls, path: str, color: str | None) -> Book:
-        """Writes an empty book (replacing any file at path)."""
+        """Writes an empty book (replacing any file at path, and the notes of
+        the book it replaces)."""
         save_book(path, [], color)
+        try:
+            os.unlink(notes_path(path))
+        except FileNotFoundError:
+            pass
         return cls(path, [], color)
 
     def save(self) -> None:
-        save_book(self.path, self.entries, self.color)
+        save_book(self.path, self.entries, self.color, self.book_id)
 
     def set_color(self, color: str) -> None:
         """Writes the color marker; the book keeps its old color if writing fails."""
-        save_book(self.path, self.entries, color)
+        save_book(self.path, self.entries, color, self.book_id)
         self.color = color
+
+    def _records(self) -> int:
+        """The number of 16-byte records in the file: moves and key-0 markers."""
+        return len(self.entries) + (self.color is not None) + (self.book_id is not None)
+
+    # --- notes ---------------------------------------------------------
+
+    def _load_notes(self) -> None:
+        path = notes_path(self.path)
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            self.notes_problem = f"The notes file could not be read: {error}"
+            return
+        try:
+            book_id, header, notes = parse_notes(data)
+        except ValueError as error:
+            self.notes_problem = f"The notes file {os.path.basename(path)} can't be used ({error})."
+            return
+        if book_id is None or book_id != format_book_id(self.book_id):
+            other = header.get("book") or "another book"
+            color = header.get("color")
+            self.notes_problem = (
+                f"The notes file {os.path.basename(path)} belongs to another book "
+                f"({other}{f', {color}' if color else ''}), so its notes are not shown."
+            )
+            return
+        self.notes = notes
+
+    def note(self, board: chess.Board, kind: str = "text") -> str:
+        """The note ("text") or the training hint ("hint") on the position, or ""."""
+        note = self.notes.get(chess.polyglot.zobrist_hash(board))
+        return note.get(kind) if note is not None else ""
+
+    def set_note(self, board: chess.Board, text: str, kind: str = "text") -> None:
+        """Writes the note ("text") or the training hint ("hint") on the
+        position; "" removes it. The book gets its ID first if it has none.
+        Another book's notes file in the way is moved aside (renamed), never
+        overwritten."""
+        if kind not in NOTE_KINDS:
+            raise ValueError(f"unknown kind of note: {kind}")
+        key = chess.polyglot.zobrist_hash(board)
+        old = self.notes.get(key, Note(board.fen()))
+        new = Note(board.fen(), **{k: (text.rstrip() if k == kind else old.get(k)) for k in NOTE_KINDS})
+        notes = dict(self.notes)
+        if new.text or new.hint:
+            notes[key] = new
+        else:
+            notes.pop(key, None)
+        if notes == self.notes:
+            return
+        if self.book_id is None:
+            book_id = random.SystemRandom().randrange(1, 1 << 32)
+            save_book(self.path, self.entries, self.color, book_id)
+            self.book_id = book_id
+        if self.notes_problem is not None and os.path.exists(notes_path(self.path)):
+            self._move_notes_aside()
+        self._write_notes(notes)
+        self.notes = notes
+        self.notes_problem = None
+
+    def _write_notes(self, notes: dict[int, Note]) -> None:
+        path = notes_path(self.path)
+        if not notes:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            return
+        _write_atomic(path, _notes_json(notes, self.book_id, os.path.basename(self.path), self.color))
+
+    def _move_notes_aside(self) -> None:
+        """Renames the notes file next to the book, e.g. to
+        Najdorf.notes.json.1.old, so they are kept but not used."""
+        path = notes_path(self.path)
+        n = 1
+        while os.path.exists(f"{path}.{n}.old"):
+            n += 1
+        os.replace(path, f"{path}.{n}.old")
+
+    # --- package: book and notes in one .otb file ----------------------
+
+    def export_package(self, path: str) -> None:
+        """Writes book and notes as one .otb file (a zip)."""
+        with open(self.path, "rb") as f:
+            book_data = f.read()
+        manifest = {
+            "format": PACKAGE_FORMAT,
+            "version": FORMAT_VERSION,
+            "name": os.path.basename(self.path),
+            "color": self.color,
+            "book_id": format_book_id(self.book_id),
+            "notes": len(self.notes),
+        }
+        folder = os.path.dirname(os.path.abspath(path))
+        fd, temp = tempfile.mkstemp(dir=folder, prefix=".otb-", suffix=".tmp")
+        os.close(fd)
+        try:
+            with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as package:
+                package.writestr("otb.json", json.dumps(manifest, ensure_ascii=False, indent=1) + "\n")
+                package.writestr("book.bin", book_data)
+                if self.notes:
+                    package.writestr("notes.json", _notes_json(
+                        self.notes, self.book_id, os.path.basename(self.path), self.color))
+            os.replace(temp, path)
+        except BaseException:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+            raise
 
     # --- reading -------------------------------------------------------
 
@@ -484,7 +783,7 @@ class Book:
                  if e.from_square == from_sq and e.to_square == to_sq and e.promotion == promo),
                 None,
             )
-        records_before = len(self.entries) + (self.color is not None)
+        records_before = self._records()
         if existing is not None:
             existing.weight = min(existing.weight + 1, MAX_WEIGHT)
         else:
@@ -526,7 +825,7 @@ class Book:
             changed = [entry for entry, book_move in self.moves_at(board) if book_move == move]
         else:
             changed = [entry for entry, _ in self.moves_at(board)]
-        records = len(self.entries) + (self.color is not None)
+        records = self._records()
         for entry in changed:
             entry.learn = pack_mastery(mastery_of(entry.learn, today) + step, today)
             if not patch_book(self.path, entry, False, records):
@@ -809,6 +1108,8 @@ class TrainingSession:
         board) or False (anything else; the board stays as it is)."""
         if not self.user_to_move():
             raise ValueError("it is not the user's turn")
+        if move in self.board.legal_moves:
+            move = standard_move(self.board, move)
         right = move in self.book_moves()
         self._score("right" if right else "wrong", move)
         if right:
