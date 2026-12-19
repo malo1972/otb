@@ -167,7 +167,7 @@ USER_ARROW_WIDTH = 10 / 512 * 8
 USER_CIRCLE_WIDTH = 4 / 64
 DRAG_SOURCE_COLOR = "#ffff0088"       # semi-transparent yellow for start square (hovering)
 SELECTED_SQUARE_COLOR = "#14551e80"   # clicked start square: Lichess' translucent green, rgba(20, 85, 30, 0.5)
-APP_VERSION = "1.3"
+APP_VERSION = "1.5"
 APP_ORG = "GambitGear"  # shared by all GambitGear apps: data/settings live under GambitGear/<app>
 APP_NAME = "OTB"
 USER_GUIDE_URL = "https://github.com/malo1972/otb#readme"
@@ -2173,8 +2173,8 @@ class LineTable(QTableWidget):
 class StatusField(QAbstractButton):
     """A field of the status bar, as in the Android app's status line: a
     rounded area with a faint background (stronger under the mouse) that
-    shows it can be clicked, holding a symbol, a text and, for the book,
-    a white or black dot for its side."""
+    shows it can be clicked, holding a symbol and a text; the book's symbol
+    is white or black for its side."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2184,13 +2184,13 @@ class StatusField(QAbstractButton):
         self.color: QColor | None = None  # text and symbol; None: the window's text color
         self.tint: QColor | None = None  # background; None: the window's text color
         self.bold = False
-        self.dot: str | None = None  # "White" / "Black"
+        self.side: str | None = None  # "White" / "Black": the symbol in that color
         self._hover = False
 
     def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
-                    tint: QColor | None = None, bold: bool = False, dot: str | None = None):
+                    tint: QColor | None = None, bold: bool = False, side: str | None = None):
         self.setText(text)
-        self.icon_name, self.color, self.tint, self.bold, self.dot = icon_name, color, tint, bold, dot
+        self.icon_name, self.color, self.tint, self.bold, self.side = icon_name, color, tint, bold, side
         self.updateGeometry()
         self.update()
 
@@ -2207,8 +2207,6 @@ class StatusField(QAbstractButton):
         width = pad * 2 + metrics.horizontalAdvance(self.text())
         if self.icon_name:
             width += icon + metrics.height() * 0.4
-        if self.dot:
-            width += metrics.height() * 0.5 + metrics.height() * 0.85
         return QSize(math.ceil(width), math.ceil(metrics.height() * 2.0))
 
     def enterEvent(self, event):
@@ -2238,19 +2236,25 @@ class StatusField(QAbstractButton):
         mid = rect.center().y()
         if self.icon_name:
             icon = metrics.height() * 1.25
-            _paint_icon(painter, self.icon_name, QRectF(x, mid - icon / 2, icon, icon), color)
+            square = QRectF(x, mid - icon / 2, icon, icon)
+            if self.side:
+                # the book in its side's color, outlined in grey so the black
+                # one shows on a dark background (as in the Android app)
+                painter.save()
+                painter.translate(square.topLeft())
+                painter.scale(icon / 24, icon / 24)
+                path = _icon_path(self.icon_name)
+                painter.strokePath(path, QPen(QColor("#9e9e9e"), 1.6))
+                painter.fillPath(path, QColor("#ffffff") if self.side == "White" else QColor("#000000"))
+                painter.restore()
+            else:
+                _paint_icon(painter, self.icon_name, square, color)
             x += icon + metrics.height() * 0.4
         painter.setFont(font)
         painter.setPen(color)
         width = metrics.horizontalAdvance(self.text())
         painter.drawText(QRectF(x, rect.top(), width + 1, rect.height()), Qt.AlignmentFlag.AlignVCenter, self.text())
-        x += width
-        if self.dot:
-            x += metrics.height() * 0.5
-            size = metrics.height() * 0.85
-            painter.setPen(QPen(QColor("#9e9e9e"), 1.5))
-            painter.setBrush(QColor("#ffffff") if self.dot == "White" else QColor("#000000"))
-            painter.drawEllipse(QRectF(x, mid - size / 2, size, size))
+
 
 
 GLOW_SCALE = 1.5  # a glowing icon's size: the symbol plus room for the glow (see _glowing_icon)
@@ -3160,11 +3164,6 @@ class MainWindow(QMainWindow):
         self.note_edit.setPlainText(self.book.note(self.board, kind))
         self._note_loading = False
         self.note_edit.setReadOnly(not editable)
-        self.note_edit.setPlaceholderText({
-            "BUILD": "Notes on this position…",
-            "VIEW": "No notes on this position (write them in Build mode).",
-            "TRAIN": "Training hint for this position…",
-        }[self.mode])
 
     def _note_edited(self):
         if not self._note_loading:
@@ -3893,7 +3892,7 @@ class MainWindow(QMainWindow):
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
         self.mode_field.set_content(label, icon, color, tint=color, bold=True)
-        self.book_field.set_content(_short_book_name(self.book.path), "book", dot=self.book_side)
+        self.book_field.set_content(_short_book_name(self.book.path), "book", side=self.book_side)
         other = "Black" if self.book_side == "White" else "White"
         self.book_field.setToolTip(
             f"{self.book.path}\n{self.book_side} book; click: "

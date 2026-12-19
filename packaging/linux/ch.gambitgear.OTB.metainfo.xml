@@ -17,8 +17,10 @@
     </p>
     <ul>
       <li>View mode to explore your book, build mode to add every move you play</li>
+      <li>Train mode to play your repertoire from memory</li>
+      <li>A White and a Black book, switched with one click</li>
+      <li>Notes and training hints for any position</li>
       <li>Import games from PGN files, filtered by player and color</li>
-      <li>One book per color: White, Black or both</li>
       <li>Transpositions are detected and every move order can be shown</li>
       <li>Engine evaluation with the built-in Stockfish</li>
       <li>Autoplay through a line, piece animation, board coordinates</li>
@@ -64,6 +66,16 @@
   </supports>
 
   <releases>
+    <release version="1.5" date="2026-12-19">
+      <description>
+        <p>New Train mode: play your repertoire from memory, with a hint
+        button, and OTB favours the lines you know least. OTB now keeps two
+        books, one for White and one for Black, and the status bar switches
+        between them. Write notes on any position, or training hints, and
+        share a book together with its notes as one .otb file. Same version
+        as the Android app.</p>
+      </description>
+    </release>
     <release version="1.3" date="2026-12-13">
       <description>
         <p>Transpositions are marked in the score sheet: a red merge mark after
