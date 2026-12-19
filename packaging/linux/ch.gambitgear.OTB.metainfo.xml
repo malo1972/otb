@@ -66,6 +66,14 @@
   </supports>
 
   <releases>
+    <release version="1.5.1" date="2026-12-19">
+      <description>
+        <p>A new look in dark mode: dark green instead of grey, with flat
+        buttons and a framed note box between the lists and the navigation
+        buttons. Train mode has a new dumbbell symbol, and the status bar
+        buttons sit together on the left.</p>
+      </description>
+    </release>
     <release version="1.5" date="2026-12-19">
       <description>
         <p>New Train mode: play your repertoire from memory, with a hint

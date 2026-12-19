@@ -22,7 +22,6 @@ import base64
 import json
 import math
 import os
-import random
 import re
 import shutil
 import subprocess
@@ -79,7 +78,6 @@ from PyQt6.QtGui import (
     QFontMetricsF,
     QIcon,
     QKeySequence,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
@@ -167,10 +165,20 @@ USER_ARROW_WIDTH = 10 / 512 * 8
 USER_CIRCLE_WIDTH = 4 / 64
 DRAG_SOURCE_COLOR = "#ffff0088"       # semi-transparent yellow for start square (hovering)
 SELECTED_SQUARE_COLOR = "#14551e80"   # clicked start square: Lichess' translucent green, rgba(20, 85, 30, 0.5)
-APP_VERSION = "1.5"
+APP_VERSION = "1.5.1"
 APP_ORG = "GambitGear"  # shared by all GambitGear apps: data/settings live under GambitGear/<app>
 APP_NAME = "OTB"
 USER_GUIDE_URL = "https://github.com/malo1972/otb#readme"
+
+# Dark mode: the main window in greens instead of greys (see _apply_theme);
+# menus and dialogs keep theirs, the About box its black.
+GREEN_BACKGROUND = QColor("#0e1f14")  # the window around the board
+GREEN_PANEL = QColor("#17301f")  # lists, note box
+ANTHRACITE = QColor("#1d1f22")  # buttons and the status bar's fields, framed as the lists
+ANTHRACITE_HOVER = QColor("#40444a")  # clearly lighter: the button under the mouse
+BUTTON_SYMBOL_COLOR = QColor("#ffffff")  # symbols and text on them
+GREEN_SEPARATOR = QColor("#4a7a57")  # list lines and frames
+GREEN_HOVER_ROW = QColor(0x7f, 0xc0, 0x8e, 60)  # a list row under the mouse
 
 HOVER_ROW_COLOR = QColor(0x88, 0x88, 0x88, 90)  # same mid-grey as button hover
                                         # (#888888); translucent because the delegate
@@ -186,8 +194,8 @@ TARGET_CAPTURE_COLOR = QColor(20, 85, 0, 77)   # Lichess: rgba(20, 85, 0, 0.3)
 TARGET_DOT_RADIUS = 0.135       # of the square's side
 TARGET_CAPTURE_RADIUS = 0.565   # of the square's side: wider than the square, only the corners stay shaded
 
-NAV_BUTTON_ICON_COLOR = QColor("#d9dcdf")  # soft silver, for the symbols on the black MetalButtons
-NAV_BUTTON_STYLE = "QPushButton { padding: 10px 18px; font-size: 12pt; }"  # size only, MetalButton paints itself
+NAV_BUTTON_ICON_COLOR = BUTTON_SYMBOL_COLOR  # the symbols on the anthracite FlatButtons
+NAV_BUTTON_STYLE = "QPushButton { padding: 10px 18px; font-size: 12pt; }"  # size only, FlatButton paints itself
 NAV_ICON_SIZE = 22
 
 
@@ -462,6 +470,21 @@ WRONG_COLOR = QColor("#e05555")  # train mode: a wrong move's cross
 
 def _is_dark(widget: QWidget) -> bool:
     return widget.palette().color(QPalette.ColorRole.Window).lightness() < 128
+
+
+def _is_green(widget: QWidget | None) -> bool:
+    """Whether the widget is in the main window's green dark mode. Asks its
+    window: a style sheet (status bar, buttons) resets a widget's palette."""
+    return widget is not None and widget.window().palette().color(QPalette.ColorRole.Window) == GREEN_BACKGROUND
+
+
+def _hover_row_color(widget: QWidget | None) -> QColor:
+    return GREEN_HOVER_ROW if _is_green(widget) else HOVER_ROW_COLOR
+
+
+def _button_frame_color(widget: QWidget) -> QColor:
+    """A button's thin frame: the lists' frame color."""
+    return GREEN_SEPARATOR if _is_green(widget) else DARK_SEPARATOR_COLOR
 
 
 def _mode_color(mode: str, widget: QWidget) -> QColor:
@@ -1201,12 +1224,16 @@ QScrollBar::handle:hover { background: #b0b0b0; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 """
+GREEN_SCROLLBAR_STYLE = (DARK_SCROLLBAR_STYLE.replace("#3c3c3c", "#1f3d29")
+                         .replace("#8c8c8c", "#4f8060").replace("#b0b0b0", "#6fa07f"))
 
 
 def _separator_color(widget: QWidget, option=None) -> QColor:
     """Row/grid separator color shared by the score sheet and the book list:
     light grey in dark mode (the style's own grid color is barely visible
     there), the style's table grid color otherwise."""
+    if _is_green(widget):
+        return GREEN_SEPARATOR
     if widget.palette().color(QPalette.ColorRole.Base).lightness() < 128:
         return DARK_SEPARATOR_COLOR
     if option is None:  # the style answers only with an option (else 0 = transparent)
@@ -1231,7 +1258,7 @@ class SeparatorFrame(QFrame):
 
     def _style_scrollbars(self):
         dark = self.inner.palette().color(QPalette.ColorRole.Base).lightness() < 128
-        sheet = DARK_SCROLLBAR_STYLE if dark else ""
+        sheet = GREEN_SCROLLBAR_STYLE if _is_green(self.inner) else DARK_SCROLLBAR_STYLE if dark else ""
         for bar in (self.inner.verticalScrollBar(), self.inner.horizontalScrollBar()):
             if bar.styleSheet() != sheet:  # avoid restyling loops via PaletteChange
                 bar.setStyleSheet(sheet)
@@ -1334,7 +1361,7 @@ class MoveItemDelegate(QStyledItemDelegate):
         text = opt.text
         _draw_item_background(painter, opt)  # text comes last
         if item is not None and item is self.list_widget.hovered_item:
-            painter.fillRect(option.rect, HOVER_ROW_COLOR)  # translucent: blends on top
+            painter.fillRect(option.rect, _hover_row_color(self.list_widget))  # translucent: blends on top
         # same color as the score sheet's grid, light/dark aware
         painter.save()
         painter.setPen(_separator_color(self.list_widget, option))
@@ -1404,51 +1431,17 @@ class HoverListWidget(QListWidget):
 # control and can't be left in that stuck state.
 # --------------------------------------------------------------------------
 
-class MetalButton(QPushButton):
-    """Icon button that looks like a half-round bar of polished black metal
-    with a matt finish: shaded like a cylinder seen from the front (a soft
-    light band above the middle, falling off to dark at the bottom) without
-    glossy reflections, very fine brush marks running across it and a thin
-    worn edge. Same in light and dark mode."""
+class FlatButton(QPushButton):
+    """A flat, anthracite icon button with rounded corners and the lists'
+    thin frame, white symbol: lighter under the mouse, darker while pressed.
+    The same in light and dark mode."""
     RADIUS = 6.0
-    #          top edge, light band (at 30%), middle, bottom edge
-    SURFACES = {
-        "normal": ("#2f3134", "#505358", "#333538", "#0e0e0f"),
-        "hover": ("#505358", "#858a92", "#5a5e63", "#262829"),
-        "pressed": ("#0c0c0d", "#1f2022", "#2c2e31", "#3c3e42"),
-        "disabled": ("#303133", "#3b3c3e", "#323335", "#262728"),
-    }
-    BRUSH_MARKS_SCALE = 5  # drawn this much larger, then scaled down: hair-fine lines
+    SURFACES = {"normal": ANTHRACITE, "hover": ANTHRACITE_HOVER,
+                "pressed": QColor("#141517"), "disabled": QColor("#1a1b1d")}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # repaint on enter/leave
-        self._brush_marks: QPixmap | None = None
-
-    def _brush_marks_pixmap(self) -> QPixmap:
-        """Fine horizontal scratches, lighter and darker than the surface.
-        Seeded, so every button of a size shows the same, stable pattern."""
-        ratio = self.devicePixelRatioF()
-        size = self.size() * ratio
-        if self._brush_marks is None or self._brush_marks.size() != size:
-            large = size * self.BRUSH_MARKS_SCALE
-            pixmap = QPixmap(large)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            rng = random.Random(7)
-            painter = QPainter(pixmap)
-            for _ in range(large.height() * 12):
-                y = rng.randrange(large.height())
-                x = rng.randrange(-large.width() // 2, large.width())
-                shade = 255 if rng.random() < 0.55 else 0
-                painter.setPen(QColor(shade, shade, shade, rng.randint(5, 20)))
-                painter.drawLine(x, y, x + rng.randint(large.width() // 10, large.width() // 3), y)
-            painter.end()
-            pixmap = pixmap.scaled(
-                size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
-            )
-            pixmap.setDevicePixelRatio(ratio)
-            self._brush_marks = pixmap
-        return self._brush_marks
 
     def paintEvent(self, event):
         if not self.isEnabled():
@@ -1459,54 +1452,23 @@ class MetalButton(QPushButton):
             state = "hover"
         else:
             state = "normal"
-        top, band, middle, bottom = self.SURFACES[state]
-
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        shape = QPainterPath()
-        shape.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        gradient.setColorAt(0.0, QColor(top))
-        gradient.setColorAt(0.3, QColor(band))
-        gradient.setColorAt(0.6, QColor(middle))
-        gradient.setColorAt(1.0, QColor(bottom))
-        painter.fillPath(shape, gradient)
-
-        painter.save()
-        painter.setClipPath(shape)
-        painter.setOpacity(0.45 if state == "disabled" else 1.0)
-        painter.drawPixmap(0, 0, self._brush_marks_pixmap())
-        painter.restore()
-
-        # worn edge: a dull light line inside the top (bottom when pressed in), dark outline
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        if state != "disabled":
-            inner = rect.adjusted(1, 1, -1, -1)
-            edge = QLinearGradient(inner.topLeft(), inner.bottomLeft())
-            light, none = QColor(255, 255, 255, 38), QColor(255, 255, 255, 0)
-            edge.setColorAt(0.0, none if state == "pressed" else light)
-            edge.setColorAt(0.5, none)
-            edge.setColorAt(1.0, light if state == "pressed" else none)
-            painter.setPen(QPen(QBrush(edge), 1.0))
-            painter.drawRoundedRect(inner, self.RADIUS - 1, self.RADIUS - 1)
-        outline = {"disabled": "#1a1a1b", "hover": "#b9bec6"}.get(state, "#0b0b0c")  # hover: bright rim
-        painter.setPen(QPen(QColor(outline), 1.0))
-        painter.drawPath(shape)
+        painter.setPen(QPen(_button_frame_color(self), 1.0))  # framed as the lists
+        painter.setBrush(self.SURFACES[state])
+        painter.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
 
         icon_size = self.iconSize()
         icon_rect = QRectF(0, 0, icon_size.width(), icon_size.height())
-        icon_rect.moveCenter(rect.center() + (QPointF(0, 1) if state == "pressed" else QPointF(0, 0)))
+        icon_rect.moveCenter(rect.center())
         mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
         self.icon().paint(painter, icon_rect.toRect(), Qt.AlignmentFlag.AlignCenter, mode)
         if self.text():  # a text button (About's OK): silver like the symbols
             painter.setOpacity(0.45 if state == "disabled" else 1.0)
             painter.setPen(NAV_BUTTON_ICON_COLOR)
             painter.setFont(self.font())
-            text_rect = rect.translated(0, 1) if state == "pressed" else rect
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, self.text())
-
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text())
 
 class ManualSizeGrip(QWidget):
     """left=True: the grip for the bottom left corner. Dragging it moves the
@@ -1602,7 +1564,7 @@ class SeparatorLineDelegate(QStyledItemDelegate):
         self.initStyleOption(opt, index)
         _draw_item_background(painter, opt)
         if getattr(opt.widget, "hovered_row", None) == index.row():
-            painter.fillRect(opt.rect, HOVER_ROW_COLOR)
+            painter.fillRect(opt.rect, _hover_row_color(opt.widget))
         _draw_item_text(painter, opt, index, 6, opt.text)
         painter.save()
         painter.setPen(_separator_color(option.widget, option))
@@ -2040,7 +2002,7 @@ class LineMoveDelegate(QStyledItemDelegate):
         text = opt.text
         _draw_item_background(painter, opt)
         if getattr(opt.widget, "hovered_cell", None) == (index.row(), index.column()):
-            painter.fillRect(option.rect, HOVER_ROW_COLOR)  # same grey as the book list's hover
+            painter.fillRect(option.rect, _hover_row_color(opt.widget))  # as the book list's hover
 
         # the shared indent; a move too long for it (exd8=Q+, Qh8xh7#) moves
         # left just enough to fit, down to the 4 px margin
@@ -2072,8 +2034,24 @@ class MoveNumberHeader(QHeaderView):
     def __init__(self, parent=None):
         super().__init__(Qt.Orientation.Vertical, parent)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if _is_green(self):  # below the last number: the list's green, not the header's
+            empty = self.viewport().rect()
+            empty.setTop(self.length() - self.offset())
+            if empty.height() > 0:
+                painter = QPainter(self.viewport())
+                painter.fillRect(empty, self.palette().color(QPalette.ColorRole.Base))
+                painter.end()
+
     def paintSection(self, painter, rect, logical_index):
-        super().paintSection(painter, rect, logical_index)
+        if _is_green(self):  # flat, in the list's green
+            painter.fillRect(rect, self.palette().color(QPalette.ColorRole.Base))
+            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(self.model().headerData(
+                logical_index, Qt.Orientation.Vertical, Qt.ItemDataRole.DisplayRole)))
+        else:
+            super().paintSection(painter, rect, logical_index)
         painter.save()
         painter.setPen(_separator_color(self))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
@@ -2223,12 +2201,16 @@ class StatusField(QAbstractButton):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        text_color = self.palette().color(QPalette.ColorRole.WindowText)
+        green = _is_green(self)
+        text_color = BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText)
         color = self.color or text_color
-        tint = QColor(self.tint or text_color)
-        tint.setAlphaF(0.22 if self._hover else 0.12)
-        rect = QRectF(self.rect()).adjusted(1, 2, -1, -2)
-        painter.setPen(Qt.PenStyle.NoPen)
+        if green:
+            tint = QColor(ANTHRACITE_HOVER if self._hover else ANTHRACITE)
+        else:
+            tint = QColor(self.tint or text_color)
+            tint.setAlphaF(0.22 if self._hover else 0.12)
+        rect = QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5)
+        painter.setPen(QPen(GREEN_SEPARATOR, 1.0) if green else Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 6, 6)
         font = self._font()
@@ -2329,7 +2311,7 @@ def _hint_icon(size: int, lit: bool) -> QIcon:
 
 
 class LinkLabel(QLabel):
-    """A link in lime that glows on hover, as the app shows what is lit.
+    """A link in lime, underlined, that glows on hover, as the app shows what is lit.
     Always on black (the About box), where lime reads well."""
 
     def __init__(self, text: str, url: str, parent=None):
@@ -2339,6 +2321,9 @@ class LinkLabel(QLabel):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setStyleSheet(f"color: {LIME.name()};")
+        font = self.font()
+        font.setUnderline(True)
+        self.setFont(font)
 
     def _glow(self, on: bool):
         if on:
@@ -2394,7 +2379,7 @@ class IconField(StatusField):
         return QSize(round(self._icon_size() * 1.3 + height * 0.5), height)
 
     def _icon(self, size: int) -> QIcon:
-        color = self.palette().color(QPalette.ColorRole.WindowText)
+        color = QColor(BUTTON_SYMBOL_COLOR if _is_green(self) else self.palette().color(QPalette.ColorRole.WindowText))
         if not self.isEnabled():
             color.setAlphaF(0.35)
         return self.make_icon(size, color)
@@ -2402,10 +2387,14 @@ class IconField(StatusField):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        tint = QColor(self.palette().color(QPalette.ColorRole.WindowText))
-        tint.setAlphaF(0.22 if self._hover and self.isEnabled() else 0.12)
-        rect = QRectF(self.rect()).adjusted(1, 2, -1, -2)
-        painter.setPen(Qt.PenStyle.NoPen)
+        green = _is_green(self)
+        if green:
+            tint = QColor(ANTHRACITE_HOVER if self._hover and self.isEnabled() else ANTHRACITE)
+        else:
+            tint = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+            tint.setAlphaF(0.22 if self._hover and self.isEnabled() else 0.12)
+        rect = QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5)
+        painter.setPen(QPen(GREEN_SEPARATOR, 1.0) if green else Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 6, 6)
         size = self._icon_size()
@@ -2474,10 +2463,11 @@ class NoteEdit(QPlainTextEdit):
     lists: editable in build mode, read-only in view mode; in train mode the
     position's training hint, editable."""
 
-    LINES = 4
+    LINES = 3  # taller notes scroll
 
-    def __init__(self, parent=None):
+    def __init__(self, font: QFont, parent=None):
         super().__init__(parent)
+        self.setFont(font)  # the move lists' font
         self.setTabChangesFocus(True)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         metrics = self.fontMetrics()
@@ -2496,6 +2486,7 @@ class NoteEdit(QPlainTextEdit):
 class MainWindow(QMainWindow):
     def __init__(self, book_path: str | None):
         super().__init__()
+        self._apply_theme()
 
         self.book: Book  # set by _load_book; all book logic lives in otb_core
         # Two books, as in the Android app: one for White, one for Black
@@ -2552,22 +2543,22 @@ class MainWindow(QMainWindow):
         self.line_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.line_table.customContextMenuRequested.connect(self._on_line_context_menu)
 
-        self.btn_start = MetalButton()
+        self.btn_start = FlatButton()
         self.btn_start.setIcon(_make_skip_start_icon(color=NAV_BUTTON_ICON_COLOR))
         self.btn_start.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_start.setToolTip("Go to start (Home)")
 
-        self.btn_back = MetalButton()
+        self.btn_back = FlatButton()
         self.btn_back.setIcon(_make_step_back_icon(color=NAV_BUTTON_ICON_COLOR))
         self.btn_back.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_back.setToolTip("Step back (←)")
 
-        self.btn_forward = MetalButton()
+        self.btn_forward = FlatButton()
         self.btn_forward.setIcon(_make_step_forward_icon(color=NAV_BUTTON_ICON_COLOR))
         self.btn_forward.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_forward.setToolTip("Step forward (→)")
 
-        self.btn_end = MetalButton()
+        self.btn_end = FlatButton()
         self.btn_end.setIcon(_make_skip_end_icon(color=NAV_BUTTON_ICON_COLOR))
         self.btn_end.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_end.setToolTip("Go to end (End)")
@@ -2600,7 +2591,7 @@ class MainWindow(QMainWindow):
         train_font = QFont(list_font)
         train_font.setBold(True)
         self.train_label.setFont(train_font)
-        self.btn_hint = MetalButton()
+        self.btn_hint = FlatButton()
         self.btn_hint.setStyleSheet(NAV_BUTTON_STYLE)
         self.btn_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_hint.setIconSize(hint_icon_size(NAV_ICON_SIZE))
@@ -2620,9 +2611,10 @@ class MainWindow(QMainWindow):
         self.right_stack.addWidget(train_widget)
 
         # The score sheet and the book list side by side, equally high; below
-        # both, the four navigation buttons in one row: |<  <  >  >|. A fixed
-        # block: four equal columns, each list spanning two of them, so the
-        # gap between the lists lines up with the gap between < and >. Only
+        # both the note box, then the four navigation buttons in one row:
+        # |<  <  >  >|. A fixed block: four equal columns, each list spanning
+        # two of them, so the gap between the lists lines up with the gap
+        # between < and >. Only
         # the lists' height follows the window; the board takes the rest.
         spacing = 6
         lists = QGridLayout()
@@ -2631,8 +2623,8 @@ class MainWindow(QMainWindow):
         lists.setVerticalSpacing(spacing)
         lists.addWidget(SeparatorFrame(self.line_table), 0, 0, 1, 2)
         lists.addWidget(self.right_stack, 0, 2, 1, 2)
-        # the note on the position, below the buttons (see _show_note)
-        self.note_edit = NoteEdit()
+        # the note on the position, between the lists and the buttons (see _show_note)
+        self.note_edit = NoteEdit(list_font)
         self.note_edit.textChanged.connect(self._note_edited)
         self._note_board: chess.Board | None = None  # the position the note edit shows
         self._note_shown: tuple[str, bool] | None = None  # (kind, editable) it shows
@@ -2641,10 +2633,12 @@ class MainWindow(QMainWindow):
         self._note_timer.setSingleShot(True)
         self._note_timer.setInterval(NOTE_SAVE_DELAY_MS)
         self._note_timer.timeout.connect(self._save_note)
-        lists.addWidget(self.note_edit, 2, 0, 1, 4)
+        note_frame = SeparatorFrame(self.note_edit)  # framed as the lists
+        note_frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)  # the lists grow, not the note
+        lists.addWidget(note_frame, 1, 0, 1, 4)
         for column, btn in enumerate((self.btn_start, self.btn_back, self.btn_forward, self.btn_end)):
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # all four equally wide
-            lists.addWidget(btn, 1, column)
+            lists.addWidget(btn, 2, column)
             lists.setColumnStretch(column, 1)
         lists_widget = QWidget()
         lists_widget.setLayout(lists)
@@ -2697,12 +2691,13 @@ class MainWindow(QMainWindow):
         self.book_field = StatusField()
         self.book_field.clicked.connect(self._switch_book)
         self.statusBar().addWidget(ManualSizeGrip(self, left=True))
+        # the four fields on the left, the engine last, next to its evaluation
         self.statusBar().addWidget(self.mode_field)
+        self.statusBar().addWidget(self.btn_flip)
+        self.statusBar().addWidget(self.book_field)
         self.statusBar().addWidget(self.engine_toggle)
         self.statusBar().addWidget(self.eval_field)
         self.statusBar().addWidget(self.status_label, 1)
-        self.statusBar().addWidget(self.btn_flip)
-        self.statusBar().addWidget(self.book_field)
         size_grip = ManualSizeGrip(self)
         self.statusBar().addPermanentWidget(size_grip)
 
@@ -2925,8 +2920,8 @@ class MainWindow(QMainWindow):
     def _show_about(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("About")
-        # always black, in light mode too: the lime links and the black
-        # metal button belong on black, as on the website and in the app
+        # always black, in light mode too: the lime links belong on black,
+        # as on the website and in the app
         palette = dialog.palette()
         for role, color in ((QPalette.ColorRole.Window, "#000000"),
                             (QPalette.ColorRole.WindowText, "#e6e6e6"),
@@ -2985,7 +2980,7 @@ class MainWindow(QMainWindow):
         layout.addSpacing(4)
         layout.addLayout(line(("www.gambitgear.ch", "https://www.gambitgear.ch"), size=1.6))
         layout.addSpacing(12)
-        ok = MetalButton()
+        ok = FlatButton()
         ok.setText("OK")
         ok.setMinimumSize(96, 34)
         ok.setDefault(True)
@@ -3636,6 +3631,37 @@ class MainWindow(QMainWindow):
                 self._set_mode(session["mode"])
         except (ValueError, KeyError, TypeError):
             _settings().remove("session")  # unreadable: start afresh
+
+    def _apply_theme(self):
+        """In dark mode the window is green instead of grey: a very dark
+        green around the board, in the menu bar and its menus, a lighter one for the
+        lists and the note box; the buttons and fields stay anthracite.
+        Light mode keeps the system's colors."""
+        system = QApplication.palette()
+        dark = system.color(QPalette.ColorRole.Window).lightness() < 128
+        panel_roles = (QPalette.ColorRole.Base, QPalette.ColorRole.AlternateBase, QPalette.ColorRole.Button)
+        roles = {QPalette.ColorRole.Window: GREEN_BACKGROUND} | {role: GREEN_PANEL for role in panel_roles}
+        palette = self.palette()
+        changed = False
+        for role, color in roles.items():
+            color = color if dark else system.color(role)
+            if palette.color(role) != color:  # no PaletteChange loop
+                palette.setColor(role, color)
+                changed = True
+        if changed:
+            self.setPalette(palette)
+        # every menu (the menu bar's, context menus) in the menu bar's green
+        menu = QApplication.palette()
+        if dark:
+            for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base, QPalette.ColorRole.Button):
+                menu.setColor(role, GREEN_BACKGROUND)
+        if QApplication.palette("QMenu") != menu:  # no PaletteChange loop
+            QApplication.setPalette(menu, "QMenu")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+            self._apply_theme()  # light/dark switch at runtime
 
     def closeEvent(self, event):
         self._flush_note()
