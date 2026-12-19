@@ -25,6 +25,7 @@ import 'diagnostics.dart';
 import 'engine.dart';
 import 'glow.dart';
 import 'notation_line.dart';
+import 'path_icon.dart';
 import 'settings.dart';
 
 /// Arrows as on lichess.org: green for the book move in the strip's window
@@ -885,11 +886,7 @@ class _HomePageState extends State<HomePage> {
               onTapOutside: (_) => _noteFocus.unfocus(),
               style: style,
               decoration: InputDecoration(
-                hintText: switch (_mode) {
-                  _Mode.build => 'Notes on this position …',
-                  _Mode.view => null, // nothing written: the box stays empty
-                  _Mode.train => 'Training hint for this position …',
-                },
+                // no hint text: an empty box stays empty
                 filled: true,
                 fillColor: _mode.color.withValues(alpha: 0.10),
                 contentPadding: padding,
@@ -934,14 +931,12 @@ class _HomePageState extends State<HomePage> {
                             child: ListenableBuilder(
                               listenable: _noteController,
                               builder: (context, _) {
-                                final text = _noteController.text.replaceAll('\n', ' ');
-                                final hint = text.isEmpty;
                                 return Text(
-                                  hint ? field.decoration?.hintText ?? '' : text,
+                                  _noteController.text.replaceAll('\n', ' '),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   softWrap: false,
-                                  style: hint ? style.copyWith(color: Theme.of(context).hintColor) : style,
+                                  style: style,
                                 );
                               },
                             ),
@@ -1736,7 +1731,7 @@ class _HomePageState extends State<HomePage> {
     final switchSide = target ?? (_activeBook ?? BookSide.white).other;
     return [
       ListTile(
-        leading: Icon(_mode.icon, color: _mode.color),
+        leading: _mode.icon(),
         title: const Text('Mode'),
         subtitle: Text(_activeBook == null ? 'Import or create a book first' : '${_mode.label}: ${_mode.description}'),
         trailing: const Icon(Icons.chevron_right),
@@ -1817,7 +1812,7 @@ class _HomePageState extends State<HomePage> {
           style: TextStyle(color: mode.color, fontWeight: FontWeight.bold),
         ),
         subtitle: Text(mode.description),
-        trailing: Icon(mode.icon, color: mode.color),
+        trailing: mode.icon(),
         onTap: () {
           _closeMenu();
           _setMode(mode);
@@ -2101,7 +2096,7 @@ class _HomePageState extends State<HomePage> {
                         _menuPage = _MenuPage.mode;
                       }),
                       child: content(
-                        Icon(_mode.icon, size: size * 1.25, color: _mode.color),
+                        _mode.icon(size: size * 1.25),
                         _mode.label,
                         TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
                       ),
@@ -2452,13 +2447,17 @@ enum _MenuPage { main, books, settings, mode }
 enum _Mode {
   view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
   build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
-  train('Train', 'Play your book moves from memory', Icons.fitness_center, _trainTextColor);
+  train('Train', 'Play your book moves from memory', null, _trainTextColor);
 
-  const _Mode(this.label, this.description, this.icon, this.color);
+  const _Mode(this.label, this.description, this._icon, this.color);
   final String label;
   final String description;
-  final IconData icon;
+  final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
+
+  /// The mode's symbol in its color.
+  Widget icon({double? size}) =>
+      _icon != null ? Icon(_icon, size: size, color: color) : PathIcon(exerciseSymbol, size: size, color: color);
 }
 
 /// What train mode shows below the board for a moment.
