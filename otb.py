@@ -114,6 +114,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QProgressDialog,
+    QProxyStyle,
     QPushButton,
     QRadioButton,
     QSizePolicy,
@@ -165,18 +166,21 @@ USER_ARROW_WIDTH = 10 / 512 * 8
 USER_CIRCLE_WIDTH = 4 / 64
 DRAG_SOURCE_COLOR = "#ffff0088"       # semi-transparent yellow for start square (hovering)
 SELECTED_SQUARE_COLOR = "#14551e80"   # clicked start square: Lichess' translucent green, rgba(20, 85, 30, 0.5)
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 APP_ORG = "GambitGear"  # shared by all GambitGear apps: data/settings live under GambitGear/<app>
 APP_NAME = "OTB"
 USER_GUIDE_URL = "https://github.com/malo1972/otb#readme"
 
-# Dark mode: the main window in greens instead of greys (see _apply_theme);
-# menus and dialogs keep theirs, the About box its black.
+# The main window in greens, in light and dark mode alike (see _apply_theme);
+# the menus share the menu bar's green, dialogs the window's; the About box stays black.
 GREEN_BACKGROUND = QColor("#0e1f14")  # the window around the board
 GREEN_PANEL = QColor("#17301f")  # lists, note box
-ANTHRACITE = QColor("#1d1f22")  # buttons and the status bar's fields, framed as the lists
+ANTHRACITE = QColor("#1d1f22")  # buttons and the status bar's fields
 ANTHRACITE_HOVER = QColor("#40444a")  # clearly lighter: the button under the mouse
 BUTTON_SYMBOL_COLOR = QColor("#ffffff")  # symbols and text on them
+# the thin frame around buttons, lists, the note box and the board: one
+# pixel already, so it looks finer by being partly transparent
+FRAME_COLOR = QColor(255, 255, 255, 140)
 GREEN_SEPARATOR = QColor("#4a7a57")  # list lines and frames
 GREEN_HOVER_ROW = QColor(0x7f, 0xc0, 0x8e, 60)  # a list row under the mouse
 
@@ -473,7 +477,7 @@ def _is_dark(widget: QWidget) -> bool:
 
 
 def _is_green(widget: QWidget | None) -> bool:
-    """Whether the widget is in the main window's green dark mode. Asks its
+    """Whether the widget is in the app's greens (not the black About box). Asks its
     window: a style sheet (status bar, buttons) resets a widget's palette."""
     return widget is not None and widget.window().palette().color(QPalette.ColorRole.Window) == GREEN_BACKGROUND
 
@@ -482,9 +486,6 @@ def _hover_row_color(widget: QWidget | None) -> QColor:
     return GREEN_HOVER_ROW if _is_green(widget) else HOVER_ROW_COLOR
 
 
-def _button_frame_color(widget: QWidget) -> QColor:
-    """A button's thin frame: the lists' frame color."""
-    return GREEN_SEPARATOR if _is_green(widget) else DARK_SEPARATOR_COLOR
 
 
 def _mode_color(mode: str, widget: QWidget) -> QColor:
@@ -821,8 +822,9 @@ class BoardWidget(QWidget):
         h = float(self.height())
         margin = self._coordinate_margin()
         ratio = self.devicePixelRatioF()
-        side = math.floor((min(w, h) - margin) * ratio / 8) * 8 / ratio
-        return QRectF(margin, 0.0, side, side)
+        frame = 1.0  # room for the thin frame around the squares
+        side = math.floor((min(w, h) - margin - 2 * frame) * ratio / 8) * 8 / ratio
+        return QRectF(margin + frame, frame, side, side)
 
     def _paint_arrow(self, painter: QPainter, arrow: tuple[int, int], color: QColor, width: float):
         """Arrow in Lichess' proportions; width: of the shaft, in squares."""
@@ -1026,6 +1028,10 @@ class BoardWidget(QWidget):
             renderer.render(painter, self._square_rect(file, rank))
         if self.mark is not None:
             self._paint_mark(painter)
+        if _is_green(self):  # framed as the lists and buttons
+            painter.setPen(QPen(FRAME_COLOR, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.board_rect().adjusted(-0.5, -0.5, 0.5, 0.5))
 
     def resizeEvent(self, event):
         self.update()
@@ -1270,7 +1276,7 @@ class SeparatorFrame(QFrame):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setPen(_separator_color(self.inner))
+        painter.setPen(FRAME_COLOR if _is_green(self.inner) else _separator_color(self.inner))
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
         painter.end()
 
@@ -1431,9 +1437,70 @@ class HoverListWidget(QListWidget):
 # control and can't be left in that stuck state.
 # --------------------------------------------------------------------------
 
+class OtbStyle(QProxyStyle):
+    """Qt's Fusion style on every system, with the push buttons of dialogs
+    and message boxes drawn as FlatButton (anthracite, thin white frame)
+    and that frame around text fields, check boxes and radio buttons."""
+
+    def __init__(self):
+        super().__init__("fusion")
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        if element == QStyle.PrimitiveElement.PE_PanelButtonCommand:
+            state = option.state
+            if not state & QStyle.StateFlag.State_Enabled:
+                surface = FlatButton.SURFACES["disabled"]
+            elif state & (QStyle.StateFlag.State_Sunken | QStyle.StateFlag.State_On):
+                surface = FlatButton.SURFACES["pressed"]
+            elif state & QStyle.StateFlag.State_MouseOver:
+                surface = FlatButton.SURFACES["hover"]
+            else:
+                surface = FlatButton.SURFACES["normal"]
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(FRAME_COLOR, 1.0))
+            painter.setBrush(surface)
+            painter.drawRoundedRect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5), FlatButton.RADIUS, FlatButton.RADIUS)
+            painter.restore()
+            return
+        super().drawPrimitive(element, option, painter, widget)
+        # check boxes and radio buttons: Fusion's dark outline vanishes on
+        # the greens, so they get the buttons' white frame on top
+        PE = QStyle.PrimitiveElement
+        if element == PE.PE_Frame:  # lists and text boxes in dialogs
+            painter.save()
+            painter.setPen(QPen(FRAME_COLOR, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5))
+            painter.restore()
+        if element == PE.PE_PanelLineEdit and getattr(option, "lineWidth", 0) > 0:  # text fields
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(FRAME_COLOR, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5), 2, 2)
+            painter.restore()
+        if element in (PE.PE_IndicatorCheckBox, PE.PE_IndicatorItemViewItemCheck, PE.PE_IndicatorRadioButton):
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(FRAME_COLOR, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if element == PE.PE_IndicatorRadioButton:
+                side = min(option.rect.width(), option.rect.height()) - 1.0
+                circle = QRectF(0, 0, side, side)
+                circle.moveCenter(QRectF(option.rect).center())
+                painter.drawEllipse(circle)
+            else:
+                side = min(option.rect.width(), option.rect.height()) - 1.0
+                box = QRectF(0, 0, side, side)
+                box.moveCenter(QRectF(option.rect).center())
+                painter.drawRoundedRect(box, 2, 2)
+            painter.restore()
+
+
 class FlatButton(QPushButton):
-    """A flat, anthracite icon button with rounded corners and the lists'
-    thin frame, white symbol: lighter under the mouse, darker while pressed.
+    """A flat, anthracite icon button with rounded corners, a thin white
+    frame and a white symbol: lighter under the mouse, darker while pressed.
     The same in light and dark mode."""
     RADIUS = 6.0
     SURFACES = {"normal": ANTHRACITE, "hover": ANTHRACITE_HOVER,
@@ -1455,7 +1522,7 @@ class FlatButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(_button_frame_color(self), 1.0))  # framed as the lists
+        painter.setPen(QPen(FRAME_COLOR, 1.0))
         painter.setBrush(self.SURFACES[state])
         painter.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
 
@@ -2210,7 +2277,7 @@ class StatusField(QAbstractButton):
             tint = QColor(self.tint or text_color)
             tint.setAlphaF(0.22 if self._hover else 0.12)
         rect = QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5)
-        painter.setPen(QPen(GREEN_SEPARATOR, 1.0) if green else Qt.PenStyle.NoPen)
+        painter.setPen(QPen(FRAME_COLOR, 1.0) if green else Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 6, 6)
         font = self._font()
@@ -2394,7 +2461,7 @@ class IconField(StatusField):
             tint = QColor(self.palette().color(QPalette.ColorRole.WindowText))
             tint.setAlphaF(0.22 if self._hover and self.isEnabled() else 0.12)
         rect = QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5)
-        painter.setPen(QPen(GREEN_SEPARATOR, 1.0) if green else Qt.PenStyle.NoPen)
+        painter.setPen(QPen(FRAME_COLOR, 1.0) if green else Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 6, 6)
         size = self._icon_size()
@@ -3633,35 +3700,49 @@ class MainWindow(QMainWindow):
             _settings().remove("session")  # unreadable: start afresh
 
     def _apply_theme(self):
-        """In dark mode the window is green instead of grey: a very dark
-        green around the board, in the menu bar and its menus, a lighter one for the
-        lists and the note box; the buttons and fields stay anthracite.
-        Light mode keeps the system's colors."""
-        system = QApplication.palette()
-        dark = system.color(QPalette.ColorRole.Window).lightness() < 128
-        panel_roles = (QPalette.ColorRole.Base, QPalette.ColorRole.AlternateBase, QPalette.ColorRole.Button)
-        roles = {QPalette.ColorRole.Window: GREEN_BACKGROUND} | {role: GREEN_PANEL for role in panel_roles}
-        palette = self.palette()
-        changed = False
-        for role, color in roles.items():
-            color = color if dark else system.color(role)
-            if palette.color(role) != color:  # no PaletteChange loop
+        """The app in greens, the same in light and dark mode: a very dark
+        green around the board, in the menu bar, the menus and the dialogs,
+        a lighter one for the lists, the note box and text fields, light
+        text; the buttons and fields anthracite (see FlatButton,
+        StatusField). The About box stays black."""
+        Role, Group = QPalette.ColorRole, QPalette.ColorGroup
+        text = QColor("#e6e6e6")
+        colors = {
+            Role.Window: GREEN_BACKGROUND, Role.Base: GREEN_PANEL, Role.AlternateBase: GREEN_PANEL,
+            Role.Button: GREEN_PANEL, Role.WindowText: text, Role.Text: text, Role.ButtonText: BUTTON_SYMBOL_COLOR,
+            Role.BrightText: QColor("#ffffff"), Role.PlaceholderText: QColor("#8a958d"),
+            Role.HighlightedText: QColor("#ffffff"), Role.ToolTipBase: GREEN_PANEL, Role.ToolTipText: text,
+            # the style's own lines and bevels
+            Role.Light: QColor("#2a4a35"), Role.Midlight: QColor("#1f3a28"), Role.Mid: QColor("#142a1c"),
+            Role.Dark: QColor("#0a150e"), Role.Shadow: QColor("#000000"),
+        }
+        disabled = QColor("#6f7a72")
+
+        def themed(palette: QPalette) -> QPalette:
+            palette = QPalette(palette)
+            for role, color in colors.items():
                 palette.setColor(role, color)
-                changed = True
-        if changed:
-            self.setPalette(palette)
-        # every menu (the menu bar's, context menus) in the menu bar's green
-        menu = QApplication.palette()
-        if dark:
-            for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base, QPalette.ColorRole.Button):
-                menu.setColor(role, GREEN_BACKGROUND)
-        if QApplication.palette("QMenu") != menu:  # no PaletteChange loop
+            for role in (Role.WindowText, Role.Text, Role.ButtonText):
+                palette.setColor(Group.Disabled, role, disabled)
+            return palette
+
+        if not isinstance(QApplication.style(), OtbStyle):  # dialog buttons as the main ones
+            QApplication.setStyle(OtbStyle())
+        # the whole app: the main window, its dialogs and message boxes
+        palette = themed(QApplication.palette())
+        if palette != QApplication.palette():  # no PaletteChange loop
+            QApplication.setPalette(palette)
+        # every menu (the menu bar's, context menus) all in the menu bar's green
+        menu = QPalette(palette)
+        for role in (Role.Base, Role.Button):
+            menu.setColor(role, GREEN_BACKGROUND)
+        if QApplication.palette("QMenu") != menu:
             QApplication.setPalette(menu, "QMenu")
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
-            self._apply_theme()  # light/dark switch at runtime
+            self._apply_theme()  # the system's light/dark switch must not undo it
 
     def closeEvent(self, event):
         self._flush_note()

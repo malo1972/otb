@@ -66,6 +66,13 @@
   </supports>
 
   <releases>
+    <release version="1.5.2" date="2026-12-19">
+      <description>
+        <p>The green look now also in light mode and in all dialogs, with
+        thin white frames around the board, the lists, the note box,
+        buttons and text fields.</p>
+      </description>
+    </release>
     <release version="1.5.1" date="2026-12-19">
       <description>
         <p>A new look in dark mode: dark green instead of grey, with flat
