@@ -169,6 +169,10 @@ class _HomePageState extends State<HomePage> {
       onShow: () => Diagnostics.log('App shown'),
     );
     Diagnostics.status = _diagnosticStatus;
+    // short screens: the note box opens to two lines while in use
+    _noteFocus.addListener(() {
+      if (mounted && _layout.oneLineNote) setState(() {});
+    });
     final side = settings.activeBook;
     if (side != null && _hasBook(side)) _activate(side).then((_) => _restoreSession(side));
     // after a crash or an error: offer to send a report
@@ -831,8 +835,9 @@ class _HomePageState extends State<HomePage> {
 
   /// The note box below the book moves, two lines high: tap in and write
   /// (build mode: the note, train mode: the training hint); view mode shows
-  /// the note. Input that would need a third line is not taken.
-  Widget _noteBox() {
+  /// the note. Input that would need a third line is not taken. On short
+  /// screens ([oneLine]) it shows its first line until tapped.
+  Widget _noteBox({bool oneLine = false}) {
     final editable = !_viewMode;
     // the text field's own style (the theme's, with this size): measured
     // with exactly that, the limit matches the lines on screen
@@ -895,7 +900,58 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             );
-            return field;
+            // short screens: the same field, cut below its first line until
+            // in use (one widget tree either way: a new one would lose the
+            // keyboard), covered by its text in one line, cut with "…"
+            final fill = Color.alphaBlend(
+              _mode.color.withValues(alpha: 0.10),
+              Theme.of(context).scaffoldBackgroundColor,
+            );
+            return Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    height: (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8, // less the padding around it
+                    child: OverflowBox(
+                      alignment: Alignment.topCenter,
+                      maxHeight: _Layout.noteTwoLines - 8,
+                      child: field,
+                    ),
+                  ),
+                ),
+                if (oneLine)
+                  Positioned.fill(
+                    // taps go through to the field
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(12)),
+                        child: Padding(
+                          // where the field's text starts (the outline keeps 4 dp more)
+                          padding: padding.add(const EdgeInsets.symmetric(horizontal: 4)),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: ListenableBuilder(
+                              listenable: _noteController,
+                              builder: (context, _) {
+                                final text = _noteController.text.replaceAll('\n', ' ');
+                                final hint = text.isEmpty;
+                                return Text(
+                                  hint ? field.decoration?.hintText ?? '' : text,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: hint ? style.copyWith(color: Theme.of(context).hintColor) : style,
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
           },
         ),
       ),
@@ -2001,7 +2057,7 @@ class _HomePageState extends State<HomePage> {
     Widget field({required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
       message: tooltip,
       child: SizedBox(
-        height: height - 8, // the line's height less its padding: 54 / 47 dp, as the buttons
+        height: height - 8, // the line's height less its padding
         child: Material(
           color: _buttonColor,
           borderRadius: BorderRadius.circular(8),
@@ -2169,24 +2225,29 @@ class _HomePageState extends State<HomePage> {
   static const _maxContentWidth = 480.0;
 
   /// The sizes of the screen in use, chosen by [_adaptive].
-  _Layout _layout = _Layout.normal;
+  _Layout _layout = _Layout.regular;
 
   /// The screen, fitted to the room there is. The board always takes the
-  /// full width: the rows around it get smaller first (compact, tight).
-  /// If even that doesn't fit (e.g. split screen), the whole screen scrolls.
+  /// full width and the two rows of buttons keep their size (48 dp): the
+  /// rows between them give way (roomy, regular, compact, short). Only when even
+  /// the short rows don't fit (split screen, very large display size) does
+  /// the whole screen scroll.
   Widget _adaptive(BoxConstraints constraints) {
     final width = constraints.maxWidth.clamp(0.0, _maxContentWidth);
     final board = width;
-    final layout = _Layout.all.firstWhere(
-      (l) => l.fixedHeight + board <= constraints.maxHeight,
-      orElse: () => _Layout.all.last,
-    );
-    _layout = layout;
-    final tooLow = layout.fixedHeight + board > constraints.maxHeight;
+    // The keyboard of the note box takes room only for a while: the sizes
+    // stay, and the screen scrolls the note box into view instead.
+    if (View.of(context).viewInsets.bottom == 0) _layout = _Layout.fit(constraints.maxHeight - board);
+    final layout = _layout;
+    // short screens: while the note box is in use the book strip makes room
+    // for its second line
+    final writing = layout.oneLineNote && _noteFocus.hasFocus;
+    final height = layout.height(writing: writing) + board;
+    final tooLow = height > constraints.maxHeight;
     final content = Center(
       child: SizedBox(
         width: width,
-        height: tooLow ? layout.fixedHeight + board : constraints.maxHeight,
+        height: tooLow ? height : constraints.maxHeight,
         child: Column(
           children: [
             Expanded(
@@ -2212,7 +2273,7 @@ class _HomePageState extends State<HomePage> {
                       ),
                       KeyedSubtree(key: _boardKey, child: _boardWithCoordinates(board)),
                       // the transposition area starts right below the board
-                      SizedBox(height: _transpositions == null ? layout.gap : 0),
+                      SizedBox(height: _transpositions == null && !writing ? layout.gap : 0),
                       if (_transpositions != null)
                         Expanded(child: _transpositionPanel())
                       else if (_opening)
@@ -2231,6 +2292,8 @@ class _HomePageState extends State<HomePage> {
                             ),
                           ),
                         )
+                      else if (writing)
+                        const SizedBox.shrink()
                       else if (_trainMode)
                         _trainPanel(layout.strip, layout.stripFont)
                       else
@@ -2248,7 +2311,9 @@ class _HomePageState extends State<HomePage> {
                           showMastery: _position.turn == _userSide,
                         ),
                       if (_transpositions == null) ...[
-                        if (_activeBook != null && !_opening) _noteBox(),
+                        // room left over: half above the note box, half above the buttons
+                        const Spacer(),
+                        if (_activeBook != null && !_opening) _noteBox(oneLine: layout.oneLineNote && !writing),
                         const Spacer(),
                       ],
                     ],
@@ -2304,15 +2369,14 @@ class _HomePageState extends State<HomePage> {
 
     final lime = Theme.of(context).colorScheme.primary;
     // every button but the menu button closes an open menu first
-    final layout = _layout;
     Widget button(Widget icon, String tooltip, VoidCallback? onPressed, {Color? color, bool keepsMenu = false}) =>
         Expanded(
           child: Padding(
             padding: const EdgeInsets.all(4),
             child: SizedBox(
-              height: layout.button - 8,
+              height: _Layout.button - 8,
               child: IconButton(
-                iconSize: layout.icon,
+                iconSize: _Layout.icon,
                 tooltip: tooltip,
                 icon: icon,
                 color: color,
@@ -2400,8 +2464,10 @@ enum _Mode {
 /// What train mode shows below the board for a moment.
 enum _Feedback { complete, noMoves }
 
-/// The sizes of the rows around the board, from roomy to tight. The board
-/// is always as wide as the screen; on short screens the rows give way.
+/// The sizes of the rows around the board. The board is always as wide as
+/// the screen and the buttons keep their size; the rows between them come
+/// in four sizes, the roomiest that fits is used, and what is left over
+/// goes below the board and above the buttons.
 class _Layout {
   const _Layout({
     required this.status,
@@ -2410,8 +2476,7 @@ class _Layout {
     required this.gap,
     required this.strip,
     required this.stripFont,
-    required this.button,
-    required this.icon,
+    this.oneLineNote = false,
   });
 
   final double status; // status line
@@ -2420,52 +2485,49 @@ class _Layout {
   final double gap; // between the board and the book strip
   final double strip; // book strip
   final double stripFont;
-  final double button; // a row of buttons, with its margins
-  final double icon;
+  final bool oneLineNote; // the note box shows one line until tapped
 
-  double get fixedHeight => status + notation + gap + strip + noteBox + 2 * button + 8; // 8: the button block's padding
+  /// A row of buttons: a 48 dp button and its margins.
+  static const button = 56.0;
+  static const icon = 28.0;
 
-  /// The note box below the book moves: two lines of [_HomePageState._noteFont]
-  /// and its padding.
-  static const noteBox = 66.0;
+  /// The two rows of buttons and their padding.
+  static const buttons = 2 * button + 8;
 
-  /// Most phones, e.g. 20:9 ones with normal display size.
-  static const normal = _Layout(
-    status: 62,
-    notation: 80,
-    notationFont: 28,
-    gap: 16,
-    strip: 72,
-    stripFont: 28,
-    button: 62,
-    icon: 34,
+  /// The note box with its padding: two lines of [_HomePageState._noteFont],
+  /// or one.
+  static const noteTwoLines = 66.0;
+  static const noteOneLine = 46.0;
+
+  /// The height of everything but the board; [writing]: the note box in
+  /// use on a short screen, with two lines and no book strip.
+  double height({bool writing = false}) =>
+      status + notation + buttons + (writing ? noteTwoLines : gap + strip + (oneLineNote ? noteOneLine : noteTwoLines));
+
+  /// Tall phones (e.g. 20:9 ones with gesture navigation).
+  static const roomy = _Layout(status: 56, notation: 72, notationFont: 28, gap: 12, strip: 72, stripFont: 28);
+
+  /// Most phones.
+  static const regular = _Layout(status: 56, notation: 56, notationFont: 22, gap: 4, strip: 56, stripFont: 22);
+
+  /// Lower screens: slim rows.
+  static const compact = _Layout(status: 48, notation: 44, notationFont: 20, gap: 0, strip: 48, stripFont: 20);
+
+  /// Short screens (e.g. 360 dp wide phones with three-button navigation):
+  /// slim rows and the note box shows one line until tapped.
+  static const short = _Layout(
+    status: 48,
+    notation: 44,
+    notationFont: 20,
+    gap: 0,
+    strip: 48,
+    stripFont: 20,
+    oneLineNote: true,
   );
 
-  /// Shorter screens: slimmer rows, smaller type.
-  static const compact = _Layout(
-    status: 55,
-    notation: 56,
-    notationFont: 22,
-    gap: 6,
-    strip: 56,
-    stripFont: 22,
-    button: 55,
-    icon: 28,
-  );
-
-  /// Short screens (16:9 phones, large display size).
-  static const tight = _Layout(
-    status: 55,
-    notation: 56,
-    notationFont: 22,
-    gap: 6,
-    strip: 56,
-    stripFont: 22,
-    button: 55,
-    icon: 28,
-  );
-
-  static const all = [normal, compact, tight];
+  /// The roomiest layout whose rows fit [room], the height beside the board.
+  static _Layout fit(double room) =>
+      [roomy, regular, compact].firstWhere((l) => l.height() <= room, orElse: () => short);
 }
 
 /// The open book's side: a white or a black book, outlined in grey so the
