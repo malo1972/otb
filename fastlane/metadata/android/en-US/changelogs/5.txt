@@ -1,0 +1,4 @@
+• View mode shows the name and ECO code of the opening; swiping through the book moves shows where each one leads
+• The book moves sit right above the buttons, the note box under the board
+• Buttons keep their size and the layout fits every screen without scrolling
+• Train mode has a new symbol

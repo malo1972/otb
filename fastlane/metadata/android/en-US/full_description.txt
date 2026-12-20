@@ -6,6 +6,7 @@ VIEW MODE – explore your repertoire
 • Tap a move to play it, step back and forward through the line
 • Moves that lead to a position reached by another move order are marked
 • Replay the current line with one tap
+• The name and ECO code of the opening you are in
 
 BUILD MODE – grow your repertoire
 • Every move you play is saved to the book at once

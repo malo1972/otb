@@ -6,6 +6,7 @@ ANSICHTSMODUS – Repertoire erkunden
 • Zug antippen, um ihn zu spielen; in der Variante vor- und zurückgehen
 • Züge, die über eine andere Zugfolge zur selben Stellung führen, sind markiert
 • Die aktuelle Variante mit einem Tipp abspielen
+• Name und ECO-Code der gespielten Eröffnung
 
 BAUMODUS – Repertoire erweitern
 • Jeder gespielte Zug wird sofort im Buch gespeichert

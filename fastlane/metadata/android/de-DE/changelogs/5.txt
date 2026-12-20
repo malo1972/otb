@@ -1,0 +1,4 @@
+• Ansichtsmodus zeigt Name und ECO-Code der Eröffnung; beim Wischen durch die Buchzüge sieht man, wohin jeder führt
+• Die Buchzüge stehen direkt über den Knöpfen, das Notizfeld unter dem Brett
+• Knöpfe behalten ihre Grösse, das Layout passt ohne Scrollen auf jeden Bildschirm
+• Trainingsmodus hat ein neues Symbol

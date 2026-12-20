@@ -22,6 +22,7 @@ VIEW MODE – explore your repertoire
 • Swipe through the moves; the selected one is shown as an arrow
 • Tap a move to play it, step back and forward through the line
 • Replay the current line with one tap
+• The name and ECO code of the opening you are in
 
 BUILD MODE – grow your repertoire
 • Every move you play is saved to the book at once
@@ -62,6 +63,7 @@ ANSICHTSMODUS – Repertoire erkunden
 • Durch die Züge wischen; der ausgewählte wird als Pfeil gezeigt
 • Zug antippen, um ihn zu spielen; in der Variante vor- und zurückgehen
 • Die aktuelle Variante mit einem Tipp abspielen
+• Name und ECO-Code der gespielten Eröffnung
 
 BAUMODUS – Repertoire erweitern
 • Jeder gespielte Zug wird sofort im Buch gespeichert
