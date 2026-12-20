@@ -11,6 +11,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
   format, class `Book`: moves per position, transpositions, build mode,
   deleting, PGN import, search). Depends only on python-chess, so other front
   ends (e.g. an Android app) can share it. Keep Qt out of it.
+- `data/openings.tsv` – opening names (ECO, name, position) from Lichess'
+  chess-openings (CC0), read by `OpeningNames` in the core; the Android
+  build packs it next to the Python bridge (Chaquopy source dir)
 - `mobile/` – the Android app (Flutter); uses `core/otb_core.py` through
   Chaquopy. Build and signing notes in `mobile/README.md`, Play Store
   listing in `mobile/store/`

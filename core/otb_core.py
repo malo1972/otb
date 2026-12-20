@@ -423,6 +423,49 @@ def unpack_package(path: str, book_path: str) -> dict:
 
 
 # --------------------------------------------------------------------------
+# Opening names
+# --------------------------------------------------------------------------
+
+class OpeningNames:
+    """ECO codes and names of openings by position, from a table of
+    tab-separated lines "eco, name, position" (position: chess.Board.epd(),
+    so a transposition gets the name too); lines starting with # are
+    comments. OTB ships Lichess' table (data/openings.tsv)."""
+
+    def __init__(self, table: str):
+        """table: the file's text."""
+        self._by_position: dict[str, tuple[str, str]] = {}
+        for line in table.splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            eco, name, position = line.split("\t")
+            self._by_position[position] = (eco, name)
+
+    @classmethod
+    def read(cls, path: str) -> OpeningNames:
+        with open(path, encoding="utf-8") as file:
+            return cls(file.read())
+
+    def __len__(self) -> int:
+        return len(self._by_position)
+
+    def at(self, board: chess.Board) -> tuple[str, str] | None:
+        """(eco, name) of the board's position, if it is named."""
+        return self._by_position.get(board.epd())
+
+    def of_line(self, board: chess.Board) -> tuple[str, str] | None:
+        """The opening the line leading to the board is in: the most
+        specific name along its moves, i.e. that of the last named
+        position (later moves out of the table keep it)."""
+        board = board.copy()
+        while True:
+            found = self.at(board)
+            if found is not None or not board.move_stack:
+                return found
+            board.pop()
+
+
+# --------------------------------------------------------------------------
 # The book: entries, their caches, and every change to them. Every change is
 # written to the file at once (build mode has no "save" step).
 # --------------------------------------------------------------------------

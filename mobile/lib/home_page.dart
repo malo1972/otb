@@ -114,6 +114,9 @@ class _HomePageState extends State<HomePage> {
   String _noteKind = 'text'; // "text" (the note) or "hint" (the training hint)
   bool _noteReady = false; // false while the box loads: no typing into the old text
   int _noteRequest = 0; // answers to older requests are dropped
+  // view mode: the opening the line is in (ECO code, name), above the note
+  (String, String)? _openingName;
+  int _openingRequest = 0;
   final _noteLink = LayerLink(); // the first-time tip points at the note box
 
   /// The note box allows this many lines, as they wrap in it.
@@ -380,6 +383,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadBookMoves() async {
     _loadNote();
+    _loadOpening();
     final request = ++_bookRequest;
     final line = _line.sublist(0, _ply);
     final moves = _activeBook == null ? <BookMove>[] : await CoreBridge.bookMoves(line);
@@ -805,6 +809,21 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  /// The opening of the board's line, for view mode's box; with [next]:
+  /// of the line that book move leads to (the move slid into the strip's
+  /// window, as hovering a book move on the desktop).
+  Future<void> _loadOpening({NormalMove? next}) async {
+    final request = ++_openingRequest;
+    (String, String)? found;
+    try {
+      found = await CoreBridge.opening([..._line.sublist(0, _ply), ?next]);
+    } catch (error) {
+      found = null;
+    }
+    if (request != _openingRequest || !mounted) return;
+    setState(() => _openingName = found);
+  }
+
   void _noteEdited(String _) {
     _noteTimer?.cancel();
     _noteTimer = Timer(const Duration(milliseconds: 600), _saveNote);
@@ -834,7 +853,7 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
-  /// The note box below the book moves, two lines high: tap in and write
+  /// The note box below the board, two lines high: tap in and write
   /// (build mode: the note, train mode: the training hint); view mode shows
   /// the note. Input that would need a third line is not taken. On short
   /// screens ([oneLine]) it shows its first line until tapped.
@@ -946,6 +965,100 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
               ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// View mode's box in the note box's place, nothing to write in, as
+  /// wide as the screen: the opening (name, ECO code in brackets), wrapped
+  /// into a second line if needed -- longer still, both lines pan sideways
+  /// together -- and below it the position's note in one line that pans.
+  /// The box is two lines high, a third for the note if [room] allows; on
+  /// short screens ([oneLine]) one line: the opening, or the note if there
+  /// is no opening name yet.
+  Widget _viewBox({bool oneLine = false, double room = 0}) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
+    final scaler = MediaQuery.textScalerOf(context);
+    final lineHeight = scaler.scale(_noteFont) * 1.3;
+    const inset = EdgeInsets.symmetric(horizontal: 8, vertical: 8);
+    final opening = _openingName;
+    final note = _noteController.text.replaceAll('\n', ' ').trim();
+    final openingText = opening == null
+        ? null
+        : TextSpan(
+            style: style,
+            children: [
+              TextSpan(text: opening.$2),
+              TextSpan(
+                text: '  (${opening.$1})',
+                style: TextStyle(color: theme.hintColor),
+              ),
+            ],
+          );
+    Widget pannable(Widget child) => SingleChildScrollView(scrollDirection: Axis.horizontal, child: child);
+    final noteLine = note.isEmpty ? null : pannable(Text(note, style: style, maxLines: 1, softWrap: false));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 6, 0, 2),
+      child: CompositedTransformTarget(
+        link: _noteLink,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth - inset.horizontal;
+            // the opening's lines at the box's width; more than two: as wide
+            // as two lines need, panned
+            var openingLines = 0;
+            Widget? openingBlock;
+            if (openingText != null) {
+              int linesAt(double w) {
+                final painter = TextPainter(text: openingText, textDirection: TextDirection.ltr, textScaler: scaler)
+                  ..layout(maxWidth: w);
+                final lines = painter.computeLineMetrics().length;
+                painter.dispose();
+                return lines;
+              }
+
+              openingLines = linesAt(width);
+              if (oneLine) {
+                openingLines = 1;
+                openingBlock = pannable(Text.rich(openingText, maxLines: 1, softWrap: false));
+              } else if (openingLines <= 2) {
+                openingBlock = Text.rich(openingText, maxLines: 2);
+              } else {
+                final single = TextPainter(text: openingText, textDirection: TextDirection.ltr, textScaler: scaler)
+                  ..layout();
+                var wide = (single.width / 2).ceilToDouble();
+                single.dispose();
+                while (linesAt(wide) > 2) {
+                  wide += 8;
+                }
+                openingLines = 2;
+                openingBlock = pannable(SizedBox(width: wide, child: Text.rich(openingText, maxLines: 2)));
+              }
+            }
+            // the note: in the line after the opening, if there is one free
+            final lines = oneLine ? 1 : (openingLines == 2 && room >= lineHeight ? 3 : 2);
+            final showNote = noteLine != null && (oneLine ? openingBlock == null : openingLines < lines);
+            final height =
+                (oneLine ? _Layout.noteOneLine - 8 : _Layout.noteTwoLines - 8) + (lines == 3 ? lineHeight : 0);
+            return Container(
+              height: height,
+              width: double.infinity,
+              padding: inset,
+              decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10)),
+              alignment: Alignment.topLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: oneLine ? MainAxisAlignment.center : MainAxisAlignment.start,
+                children: [
+                  // no opening name yet: the note stays in the second line
+                  openingBlock ?? (oneLine || !showNote ? const SizedBox.shrink() : SizedBox(height: lineHeight)),
+                  if (showNote) noteLine,
+                ],
+              ),
             );
           },
         ),
@@ -2269,6 +2382,16 @@ class _HomePageState extends State<HomePage> {
                       KeyedSubtree(key: _boardKey, child: _boardWithCoordinates(board)),
                       // the transposition area starts right below the board
                       SizedBox(height: _transpositions == null && !writing ? layout.gap : 0),
+                      // right below the board the note box (view mode: the
+                      // opening and the note), the book moves right above
+                      // the buttons, the room left over between them
+                      if (_transpositions == null) ...[
+                        if (_activeBook != null && !_opening)
+                          _viewMode
+                              ? _viewBox(oneLine: layout.oneLineNote, room: tooLow ? 0 : constraints.maxHeight - height)
+                              : _noteBox(oneLine: layout.oneLineNote && !writing),
+                        const Spacer(),
+                      ],
                       if (_transpositions != null)
                         Expanded(child: _transpositionPanel())
                       else if (_opening)
@@ -2299,18 +2422,15 @@ class _HomePageState extends State<HomePage> {
                             Object.hashAll([_ply, ..._line.take(_ply).map((m) => m.uci), _bookMoves.length]),
                           ),
                           moves: _bookMoves,
-                          onSelected: (i) => setState(() => _selected = i),
+                          onSelected: (i) {
+                            setState(() => _selected = i);
+                            _loadOpening(next: _bookMoves[i].move);
+                          },
                           onPlay: (m) => _play(m.move),
                           onLongPress: _moveMenu,
                           // the user's turn: how well they know each move
                           showMastery: _position.turn == _userSide,
                         ),
-                      if (_transpositions == null) ...[
-                        // room left over: half above the note box, half above the buttons
-                        const Spacer(),
-                        if (_activeBook != null && !_opening) _noteBox(oneLine: layout.oneLineNote && !writing),
-                        const Spacer(),
-                      ],
                     ],
                   ),
                   if (_activeBook != null && !_menuOpen) _noteClear(),
@@ -2335,7 +2455,7 @@ class _HomePageState extends State<HomePage> {
   /// Three rows of big buttons in a grid of four, menu, back and forward
   /// nearest the thumb:
   ///   -  -  edit weight  delete     (in build mode; transpositions: the mark in the notation line)
-  ///   |<  flip  engine  >|
+  ///   engine  flip  |<  >|
   ///   menu  play  <  >
   /// Each button shows its touch area as an anthracite rounded field.
   Widget _buttons() {
@@ -2396,14 +2516,14 @@ class _HomePageState extends State<HomePage> {
         children: [
           Row(
             children: [
-              button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
-              button(const Icon(Icons.swap_vert), 'Flip Board', _flip),
               button(
                 Glow(on: _engineOn, child: const ImageIcon(AssetImage('assets/engine.png'))),
                 _engineOn ? 'Engine off' : 'Engine on',
                 train ? null : _toggleEngine,
                 color: _engineOn ? lime : null,
               ),
+              button(const Icon(Icons.swap_vert), 'Flip Board', _flip),
+              button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
               button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length)),
             ],
           ),

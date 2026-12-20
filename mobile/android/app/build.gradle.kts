@@ -84,6 +84,7 @@ chaquopy {
     sourceSets {
         getByName("main") {
             srcDir("../../../core")
+            srcDir("../../../data")  // openings.tsv, read by otb_bridge.opening
         }
     }
 }

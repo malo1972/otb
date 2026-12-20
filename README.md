@@ -31,6 +31,8 @@ Is incremented with each import or entry in build-mode. Right-click also lets yo
 Right-click that move and choose *Transpositions* to see all move orders leading there.\
 Left-click a transposed line or use the cursor up/down keys to load it to the editor, right-click to copy it as PGN.
 
+**<ins>Opening names</ins>**: the status bar shows the name and ECO code of the opening the current line is in, e.g. *Ruy Lopez: Morphy Defense (C70)*. It follows the most specific name along the line, also after a transposition. Hovering a book move shows the opening that move leads to. In the Android app, view mode shows it below the board. Names from [Lichess' opening table](https://github.com/lichess-org/chess-openings) (public domain).
+
 **<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it.
 
 **<ins>Drawing</ins>**: Draw arrows and mark squares with right mousebutton. It  disappears when you leave the position and is not saved.

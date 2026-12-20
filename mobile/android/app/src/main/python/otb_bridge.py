@@ -8,6 +8,7 @@ separated by spaces ("" = starting position)."""
 
 import json
 import os
+import pkgutil
 import zipfile
 
 import chess
@@ -16,6 +17,7 @@ import chess.polyglot
 from otb_core import (
     MAX_WEIGHT,
     Book,
+    OpeningNames,
     TrainingSession,
     load_book,
     mastery_day,
@@ -270,3 +272,19 @@ def transposition_plies(line: str) -> str:
         if chess.polyglot.zobrist_hash(board) in keys:
             plies.append(ply)
     return json.dumps({"plies": plies})
+
+
+# --- opening names -------------------------------------------------------
+
+_openings: OpeningNames | None = None
+
+
+def opening(line: str) -> str:
+    """The opening `line` is in (the most specific name along it):
+    {"eco": "C70", "name": "Ruy Lopez: Morphy Defense"}, or null. The table
+    (data/openings.tsv, Lichess' names) is packed next to this module."""
+    global _openings
+    if _openings is None:
+        _openings = OpeningNames(pkgutil.get_data(__name__, "openings.tsv").decode("utf-8"))
+    found = _openings.of_line(_board(line))
+    return json.dumps(None if found is None else {"eco": found[0], "name": found[1]})

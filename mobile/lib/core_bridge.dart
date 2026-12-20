@@ -159,6 +159,13 @@ class CoreBridge {
     await _invoke('train_restart');
   }
 
+  /// The opening [line] is in, the most specific name along it: (ECO code,
+  /// name), or null before the first named position.
+  static Future<(String, String)?> opening(List<NormalMove> line) async {
+    final found = await _call('opening', [_uci(line)]);
+    return found == null ? null : (found['eco'] as String, found['name'] as String);
+  }
+
   // --- build mode: every change is written to the book file at once ------
 
   static String _uci(List<NormalMove> line) => line.map((m) => m.uci).join(' ');

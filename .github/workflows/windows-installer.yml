@@ -66,6 +66,7 @@ jobs:
           --paths "${{ github.workspace }}/core"
           --icon "${{ github.workspace }}/packaging/otb.ico"
           --add-data "${{ github.workspace }}/otb_icon.png:."
+          --add-data "${{ github.workspace }}/data/openings.tsv:data"
           --add-data "${{ github.workspace }}/engines:engines"
           --distpath dist --workpath build --specpath build
 

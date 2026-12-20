@@ -42,6 +42,7 @@ from otb_core import (  # noqa: E402
     BOOK_COLORS,
     MAX_WEIGHT,
     PACKAGE_EXTENSION,
+    OpeningNames,
     Book,
     BookEntry,
     TrainingSession,
@@ -2216,6 +2217,38 @@ class LineTable(QTableWidget):
 # Main window
 # --------------------------------------------------------------------------
 
+# Lichess' opening names by position (CC0), next to otb.py in data/
+OPENINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "openings.tsv")
+
+
+def _load_opening_names() -> OpeningNames | None:
+    try:
+        return OpeningNames.read(OPENINGS_PATH)
+    except (OSError, ValueError):  # a build without the table: no names
+        return None
+
+
+class ElidedLabel(QLabel):
+    """A one-line label that ends in "…" when its text does not fit."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_full_text(self, text: str):
+        self._full = text
+        self.setToolTip(text)
+        self._elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, self.width()))
+
+
 class StatusField(QAbstractButton):
     """A field of the status bar, as in the Android app's status line: a
     rounded area with a faint background (stronger under the mouse) that
@@ -2743,8 +2776,8 @@ class MainWindow(QMainWindow):
         self.statusBar().setStyleSheet("QStatusBar::item { border: none; }")
         # The status line of the Android app, at the bottom: the mode (click:
         # choose the mode), the engine's evaluation (while the engine runs;
-        # click: engine off), messages (check, mate, autoplay) and the open
-        # book (click: the other side's book). Permanent widgets: Qt clears
+        # click: engine off), the opening's name, messages (check, mate,
+        # autoplay) and the open book (click: the other side's book). Permanent widgets: Qt clears
         # the temporary message slot whenever a menu opens.
         self.mode_field = StatusField()
         self.mode_field.setToolTip("Change Mode")
@@ -2753,8 +2786,12 @@ class MainWindow(QMainWindow):
         self.eval_field.setToolTip("Engine evaluation from White's point of view (search depth); click: engine off")
         self.eval_field.clicked.connect(lambda: self.engine_toggle.setChecked(False))
         self.eval_field.hide()
+        # the opening the line is in (ECO code and name), from Lichess' table
+        self.opening_names = _load_opening_names()
+        self.opening_label = ElidedLabel()
+        self.opening_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.opening_label.setContentsMargins(6, 0, 6, 0)
         self.status_label = QLabel()
-        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.book_field = StatusField()
         self.book_field.clicked.connect(self._switch_book)
         self.statusBar().addWidget(ManualSizeGrip(self, left=True))
@@ -2764,7 +2801,9 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.book_field)
         self.statusBar().addWidget(self.engine_toggle)
         self.statusBar().addWidget(self.eval_field)
-        self.statusBar().addWidget(self.status_label, 1)
+        self.statusBar().addWidget(self.status_label)
+        self.statusBar().addWidget(self.opening_label, 1)  # at the right end
+        self.opening_label.setFont(self.book_field._font())  # as the book's name
         size_grip = ManualSizeGrip(self)
         self.statusBar().addPermanentWidget(size_grip)
 
@@ -3778,13 +3817,24 @@ class MainWindow(QMainWindow):
         if move is not None:
             self.play_move(move)
 
+    def _show_opening(self, board: chess.Board):
+        """The status bar's opening name: of the line leading to board."""
+        opening = self.opening_names.of_line(board) if self.opening_names else None
+        self.opening_label.set_full_text(f"{opening[1]} ({opening[0]})" if opening else "")
+
     def _on_item_hover_changed(self, item: QListWidgetItem | None):
         if item is None:
             self.board_widget.set_hover_arrow(None)
+            self._show_opening(self.board)
             return
         entry: BookEntry = item.data(Qt.ItemDataRole.UserRole)
         move = decode_move(self.board, entry)
         self.board_widget.set_hover_arrow((move.from_square, move.to_square) if move is not None else None)
+        # the opening the hovered book move leads to
+        after = self.board.copy()
+        if move is not None:
+            after.push(move)
+        self._show_opening(after)
 
     def _show_transpositions(self, ply: int):
         """The Transpositions dialog for the position after move `ply` of
@@ -3997,6 +4047,7 @@ class MainWindow(QMainWindow):
         if self._autoplay_timer.isActive():
             msg = "Playing — click to stop"
         self.status_label.setText(msg)
+        self._show_opening(board)
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
         self.mode_field.set_content(label, icon, color, tint=color, bold=True)
