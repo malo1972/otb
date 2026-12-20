@@ -2228,25 +2228,37 @@ def _load_opening_names() -> OpeningNames | None:
         return None
 
 
-class ElidedLabel(QLabel):
-    """A one-line label that ends in "…" when its text does not fit."""
+class StatusText(QWidget):
+    """The status bar's opening name: one line in the font of the status
+    fields (font_of gives it, taken when painting, so it always matches
+    them), right-aligned; ends in "..." when it does not fit, so its
+    beginning stays readable; the tooltip shows all of it."""
 
-    def __init__(self, parent=None):
+    def __init__(self, font_of, parent=None):
         super().__init__(parent)
+        self._font_of = font_of
         self._full = ""
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def set_full_text(self, text: str):
         self._full = text
         self.setToolTip(text)
-        self._elide()
+        self.update()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._elide()
+    def full_text(self) -> str:
+        return self._full
 
-    def _elide(self):
-        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, self.width()))
+    def shown_text(self) -> str:
+        """The text as painted: shortened at its end to the room there is."""
+        metrics = QFontMetricsF(self._font_of())
+        return metrics.elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width() - 1))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self._font_of())
+        painter.setPen(BUTTON_SYMBOL_COLOR if _is_green(self) else self.palette().color(QPalette.ColorRole.WindowText))
+        painter.drawText(QRectF(self.contentsRect()), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         self.shown_text())
 
 
 class StatusField(QAbstractButton):
@@ -2788,8 +2800,7 @@ class MainWindow(QMainWindow):
         self.eval_field.hide()
         # the opening the line is in (ECO code and name), from Lichess' table
         self.opening_names = _load_opening_names()
-        self.opening_label = ElidedLabel()
-        self.opening_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.opening_label = StatusText(lambda: self.book_field._font())  # as the book's name
         self.opening_label.setContentsMargins(6, 0, 6, 0)
         self.status_label = QLabel()
         self.book_field = StatusField()
@@ -2803,7 +2814,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.eval_field)
         self.statusBar().addWidget(self.status_label)
         self.statusBar().addWidget(self.opening_label, 1)  # at the right end
-        self.opening_label.setFont(self.book_field._font())  # as the book's name
+        self.opening_label.setFixedHeight(self.book_field.sizeHint().height())  # as the fields
         size_grip = ManualSizeGrip(self)
         self.statusBar().addPermanentWidget(size_grip)
 
