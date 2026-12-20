@@ -22,6 +22,7 @@
       <li>Notes and training hints for any position</li>
       <li>Import games from PGN files, filtered by player and color</li>
       <li>Transpositions are detected and every move order can be shown</li>
+      <li>The name and ECO code of the opening you are in</li>
       <li>Engine evaluation with the built-in Stockfish</li>
       <li>Autoplay through a line, piece animation, board coordinates</li>
     </ul>
@@ -66,6 +67,14 @@
   </supports>
 
   <releases>
+    <release version="1.5.4" date="2026-12-20">
+      <description>
+        <p>The status bar shows the name and ECO code of the opening, from
+        the Lichess opening table; hovering a book move shows the opening
+        it leads to. Long names end in an ellipsis, the full name is in
+        the tooltip.</p>
+      </description>
+    </release>
     <release version="1.5.3" date="2026-12-19">
       <description>
         <p>A new app icon: the lime G of Gambit Gear, as in the Android app.</p>
