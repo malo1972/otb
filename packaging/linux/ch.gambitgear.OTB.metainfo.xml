@@ -67,7 +67,7 @@
   </supports>
 
   <releases>
-    <release version="1.5.4" date="2026-12-20">
+    <release version="1.6" date="2026-12-20">
       <description>
         <p>The status bar shows the name and ECO code of the opening, from
         the Lichess opening table; hovering a book move shows the opening
