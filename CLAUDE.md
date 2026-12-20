@@ -33,7 +33,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
 ## Linux package: Snap
 Recipe `snap/snapcraft.yaml` (snap name `opening-tree-builder`, base core24),
 store metadata from `packaging/linux/` (AppStream metainfo, desktop file,
-icons). OTB always uses Stockfish (no engine selection); it is built from
+icons). Build, local test and store upload: `packaging/snap-release.sh`
+(run by the user in a normal terminal; snapcraft can't run inside VS Code).
+OTB always uses Stockfish (no engine selection); it is built from
 source into each package. Flatpak/Flathub is postponed: Flathub forbids
 AI-generated manifests and AI-made submission PRs – don't prepare Flathub
 submissions. See `TODO.md`.
