@@ -69,7 +69,7 @@ const _buildTextColor = Color(0xFFE06060);
 const _trainTextColor = Color(0xFF8CC060);
 
 /// Train mode: a right move gets a green check mark, a wrong one a red cross.
-const _rightColor = Color(0xFF5CC05C);
+const _rightColor = Color(0xFF22AD38);
 const _wrongColor = Color(0xFFE05555);
 
 /// A plain white or black disc for the White and the Black book, the same
@@ -2125,15 +2125,19 @@ class _HomePageState extends State<HomePage> {
       left: (centre.dx - badge / 2).clamp(0.0, boardSize - badge),
       top: centre.dy - badge / 2,
       child: IgnorePointer(
-        child: Container(
-          width: badge,
-          height: badge,
-          decoration: BoxDecoration(shape: BoxShape.circle, color: mark.right ? _rightColor : _wrongColor),
-          child: Icon(
-            mark.right ? Icons.check : Icons.close,
-            size: badge * 0.7,
-            color: const Color(0xFFFFFFFF),
-            semanticLabel: mark.right ? 'Right' : 'Wrong',
+        child: Semantics(
+          label: mark.right ? 'Right' : 'Wrong',
+          child: Container(
+            width: badge,
+            height: badge,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: mark.right ? _rightColor : _wrongColor,
+              boxShadow: [
+                BoxShadow(color: const Color(0x73000000), blurRadius: badge * 0.14, offset: Offset(0, badge * 0.07)),
+              ],
+            ),
+            child: CustomPaint(painter: _MarkPainter(right: mark.right)),
           ),
         ),
       ),
@@ -2763,4 +2767,39 @@ class _TailPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_TailPainter old) => old.color != color;
+}
+
+/// The symbol in Train mode's badge: a bold white tick (or cross) with
+/// rounded ends, drawn rather than taken from the icon font, whose strokes
+/// are too thin at this size.
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter({required this.right});
+
+  final bool right;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.17
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    Offset at(double x, double y) => Offset(size.width * x, size.height * y);
+    if (right) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(at(0.25, 0.52).dx, at(0.25, 0.52).dy)
+          ..lineTo(at(0.43, 0.70).dx, at(0.43, 0.70).dy)
+          ..lineTo(at(0.76, 0.34).dx, at(0.76, 0.34).dy),
+        paint,
+      );
+    } else {
+      canvas.drawLine(at(0.33, 0.33), at(0.67, 0.67), paint);
+      canvas.drawLine(at(0.67, 0.33), at(0.33, 0.67), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MarkPainter old) => old.right != right;
 }
