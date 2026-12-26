@@ -1,0 +1,5 @@
+• Sync Books: your books and notes the same on phone and computer, through a hidden folder in your own Google Drive (optional; OTB can't see your other files)
+• Star button: mark the lines that matter most
+• New Train Star mode asks only for your starred lines
+• Flip Board is now in the menu
+• The stop button glows while a line is replayed

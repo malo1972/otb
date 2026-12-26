@@ -1,0 +1,5 @@
+• Bücher abgleichen: Bücher und Notizen auf Handy und Computer gleich, über einen versteckten Ordner in deinem eigenen Google Drive (freiwillig; OTB sieht deine anderen Dateien nicht)
+• Stern-Knopf: markiere die wichtigsten Varianten
+• Neuer Modus «Train Star» fragt nur die Varianten mit Stern ab
+• «Flip Board» ist jetzt im Menü
+• Der Stopp-Knopf leuchtet, während eine Variante abgespielt wird

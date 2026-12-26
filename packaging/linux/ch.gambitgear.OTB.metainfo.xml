@@ -67,6 +67,21 @@
   </supports>
 
   <releases>
+    <release version="1.7" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Sync Books keeps your White and Black books and notes the same
+          on all your computers and Android devices, through a hidden folder
+          in your own Google Drive. It is optional; OTB can't see your other
+          files.</li>
+          <li>Star the lines that matter most: right-click a move in the book
+          list.</li>
+          <li>The new Train Star mode asks only for your starred lines.</li>
+          <li>A clearer tick or cross on the board in Train mode.</li>
+          <li>The engine starts faster the first time.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6" date="2026-12-20">
       <description>
         <p>The status bar shows the name and ECO code of the opening, from
