@@ -494,6 +494,19 @@ class OpeningNames:
 START_KEY = chess.polyglot.zobrist_hash(chess.Board())
 
 
+def _stamps(path: str) -> tuple:
+    """What tells a written book or notes file from the one before (OTB
+    writes a new file each time, so its inode changes too); None: missing."""
+    stamps = []
+    for p in (path, notes_path(path)):
+        try:
+            info = os.stat(p)
+            stamps.append((info.st_mtime_ns, info.st_size, info.st_ino))
+        except OSError:
+            stamps.append(None)
+    return tuple(stamps)
+
+
 class Book:
     def __init__(self, path: str, entries: list[BookEntry] | None = None, color: str | None = None,
                  book_id: int | None = None):
@@ -508,6 +521,7 @@ class Book:
         self.notes_problem: str | None = None
         # Train Star: how often each starred move came up since the book was opened (see star_target)
         self.star_asked: dict[tuple[int, int, int, int], int] = {}
+        self._stamp = self._file_stamp()  # the files as this Book knows them, see changed_outside
         self._key_index: dict[int, list[BookEntry]] | None = None  # see _entries_by_key
         self._transposition_cache: set[int] | None = None  # see transposition_keys
         self._transposition_state: tuple[dict[int, int], set[int]] | None = None
@@ -516,9 +530,11 @@ class Book:
     def open(cls, path: str, report=None) -> Book:
         """Loads the book file (a missing file is an empty book).
         report(fraction_done) is called now and then while it is prepared."""
+        stamp = _stamps(path)  # before reading: a write meanwhile is noticed later
         entries, color, book_id = read_book_file(path)
         book = cls(path, entries, color, book_id)
         book._load_notes()
+        book._stamp = stamp
         book._backfill_resulting_keys(report)
         return book
 
@@ -535,11 +551,58 @@ class Book:
 
     def save(self) -> None:
         save_book(self.path, self.entries, self.color, self.book_id)
+        self._stamp = self._file_stamp()
+
+    # Another program may write the same book: a second OTB window, a file
+    # copied over it. Every change made here starts with take_outside_changes,
+    # so it goes into the file as it is now and never puts an old copy back.
+
+    def _file_stamp(self) -> tuple:
+        return _stamps(self.path)
+
+    def changed_outside(self) -> bool:
+        """Whether another program has written the book or its notes since
+        this Book last read or wrote them (a missing book file: no)."""
+        stamp = self._file_stamp()
+        return stamp != self._stamp and stamp[0] is not None
+
+    def take_outside_changes(self) -> bool:
+        """Reads the files again if another program changed them; True if
+        so. Entries that are still in the book stay the same objects, so
+        what the caller holds stays valid."""
+        if not self.changed_outside():
+            return False
+        fresh = Book.open(self.path)
+        known = {_entry_id(e): e for e in self.entries}
+        entries = []
+        for new in fresh.entries:
+            entry = known.get(_entry_id(new))
+            if entry is None:
+                entry = new
+            else:
+                entry.weight, entry.learn, entry.resulting_key = new.weight, new.learn, new.resulting_key
+            entries.append(entry)
+        self.entries = entries
+        self.color, self.book_id = fresh.color, fresh.book_id
+        self.notes, self.notes_problem = fresh.notes, fresh.notes_problem
+        self._stamp = fresh._stamp
+        self._key_index = None
+        self._transposition_cache = None
+        self._transposition_state = None
+        return True
+
+    def _patch(self, entry: BookEntry, is_new: bool, records_before: int) -> bool:
+        if not patch_book(self.path, entry, is_new, records_before):
+            return False
+        self._stamp = self._file_stamp()
+        return True
 
     def set_color(self, color: str) -> None:
         """Writes the color marker; the book keeps its old color if writing fails."""
+        self.take_outside_changes()
         save_book(self.path, self.entries, color, self.book_id)
         self.color = color
+        self._stamp = self._file_stamp()
 
     def _records(self) -> int:
         """The number of 16-byte records in the file: moves and key-0 markers."""
@@ -584,6 +647,7 @@ class Book:
         overwritten."""
         if kind not in NOTE_KINDS:
             raise ValueError(f"unknown kind of note: {kind}")
+        self.take_outside_changes()
         key = chess.polyglot.zobrist_hash(board)
         old = self.notes.get(key, Note(board.fen()))
         new = Note(board.fen(), **{k: (text.rstrip() if k == kind else old.get(k)) for k in NOTE_KINDS})
@@ -601,6 +665,7 @@ class Book:
         if self.notes_problem is not None and os.path.exists(notes_path(self.path)):
             self._move_notes_aside()
         self._write_notes(notes)
+        self._stamp = self._file_stamp()
         self.notes = notes
         self.notes_problem = None
 
@@ -832,6 +897,7 @@ class Book:
         every move of the line leading there that is not in the book yet
         (played in view mode, say) -- without them the new move could not
         be reached from the starting position."""
+        self.take_outside_changes()
         position = board_before.root()
         for earlier in board_before.move_stack:
             if not any(book_move == earlier for _, book_move in self.moves_at(position)):
@@ -851,6 +917,8 @@ class Book:
 
         index: optional (key, from, to, promo) -> entry lookup for bulk
         imports, which saves building the per-move candidate list."""
+        if save:
+            self.take_outside_changes()
         key = chess.polyglot.zobrist_hash(board_before)
         from_sq, to_sq, promo = encode_move(board_before, move)
         if index is not None:
@@ -878,10 +946,11 @@ class Book:
                 self._transposition_cache = None  # bulk import: recompute once afterwards
             else:
                 self._add_to_transposition_cache(entry)
-        if save and not patch_book(self.path, existing or entry, existing is None, records_before):
+        if save and not self._patch(existing or entry, existing is None, records_before):
             self.save()
 
     def set_weight(self, entry: BookEntry, weight: int) -> None:
+        self.take_outside_changes()
         entry.weight = weight
         self.save()
 
@@ -897,6 +966,7 @@ class Book:
         "right": `move` (a book move) gains a point of mastery. "wrong" and
         "hint": every book move in the position loses points -- the user knew
         none of them. Written to the file at once."""
+        self.take_outside_changes()
         today = mastery_day() if today is None else today
         step = MASTERY_STEP[result]
         if result == "right":
@@ -906,7 +976,7 @@ class Book:
         records = self._records()
         for entry in changed:
             entry.learn = pack_mastery(mastery_of(entry.learn, today) + step, today, is_starred(entry.learn))
-            if not patch_book(self.path, entry, False, records):
+            if not self._patch(entry, False, records):
                 self.save()
                 break  # save wrote every entry, including the others
 
@@ -915,6 +985,7 @@ class Book:
         Only OTB's mastery data is cleared; other programs' learn data stays.
         Returns the number of moves that had any; the file is written only then.
         Stars stay."""
+        self.take_outside_changes()
         trained = [e for e in self.entries if unpack_mastery(e.learn) not in (None, (0, 0))]
         for entry in trained:
             entry.learn = pack_mastery(0, 0, True) if is_starred(entry.learn) else 0
@@ -930,6 +1001,7 @@ class Book:
     def set_starred(self, entry: BookEntry, starred: bool) -> None:
         """Stars the move or takes its star away; written to the file at once.
         Keeps the move's mastery (another program's learn data is replaced)."""
+        self.take_outside_changes()
         if is_starred(entry.learn) == starred:
             return
         stored = unpack_mastery(entry.learn) or (0, 0)
@@ -937,7 +1009,7 @@ class Book:
             entry.learn = pack_mastery(*stored, starred)
         else:
             entry.learn = 0  # nothing left of OTB's data
-        if not patch_book(self.path, entry, False, self._records()):
+        if not self._patch(entry, False, self._records()):
             self.save()
 
     def line_starred(self, board: chess.Board) -> bool:
@@ -1086,6 +1158,7 @@ class Book:
         return [entry] + [e for e in self.entries if e.key in lost]
 
     def delete(self, doomed: list[BookEntry]) -> None:
+        self.take_outside_changes()
         doomed_ids = {id(e) for e in doomed}  # list.remove per entry would be quadratic
         self.entries = [e for e in self.entries if id(e) not in doomed_ids]
         self._key_index = None
@@ -1111,6 +1184,7 @@ class Book:
         game_count = 0
         move_count = 0
         total_size = os.path.getsize(pgn_path) or 1
+        self.take_outside_changes()
         index = {(e.key, e.from_square, e.to_square, e.promotion): e for e in self.entries}
         with open(pgn_path, encoding="utf-8", errors="replace") as f:
             while True:

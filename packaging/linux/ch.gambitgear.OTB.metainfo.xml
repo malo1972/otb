@@ -78,6 +78,8 @@
           equally often.</li>
           <li>Build mode also saves the moves leading to the one you play, if
           they are not in the book yet.</li>
+          <li>Two OTB windows with the same book no longer overwrite each
+          other's changes.</li>
           <li>OTB warns before an empty book replaces one on Google Drive, and
           no longer uploads empty books.</li>
         </ul>

@@ -3777,7 +3777,25 @@ class MainWindow(QMainWindow):
                                            else "Click to sync your books with Google Drive"))
         self.sync_label.show()
 
+    def _watch_book(self):
+        """Shows what another program changed in the open book, e.g. a second
+        OTB window (any change made here takes it in first, see
+        Book.take_outside_changes). Not while a sync works on the files."""
+        if self._sync_state == "syncing" or QApplication.activeModalWidget() is not None:
+            return
+        try:
+            if not self.book.changed_outside():
+                return
+            self._flush_note()
+            self.book.take_outside_changes()
+        except OSError:
+            return  # tried again the next time
+        if not self.note_edit.hasFocus():
+            self._note_board = None  # the note as it is now
+        self.refresh()
+
     def _check_synced(self):
+        self._watch_book()
         if self._sync_state == "synced" and self._sync_stamps_now() != self._sync_stamps:
             self._set_sync_state("unsynced", "Changed since the last sync; click to sync")
 
