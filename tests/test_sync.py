@@ -38,6 +38,10 @@ class FakeServer:
     def check(self):
         pass
 
+    def names(self):
+        return {name: f"2026-12-{int(etag.strip(chr(34))):02d}T10:00:00.000Z"
+                for name, (_, etag) in self.files.items()}
+
 
 class Device:
     """One device: its book file and its sync state."""
@@ -464,6 +468,99 @@ class ConcurrentTest(SyncTestCase):
         self.assertTrue(self.phone.has("", "c4"))
         self.pc.sync()
         self.assertTrue(self.pc.has("", "d4"))
+
+
+class OpenFromDriveTest(SyncTestCase):
+    """A device that does not have the books yet."""
+
+    def open(self, device, name="W_test.bin", replace=False):
+        return sync.open_book(self.server, device.state, device.path, name, replace)
+
+    def upload(self):
+        self.pc.create("e4 e5", "d4")
+        self.pc.book().set_note(board_after("e4"), "King's pawn")
+        self.pc.sync()
+
+    def test_list(self):
+        self.upload()
+        black = Device(self.dir, "pc-black", self.server, "B_test.bin")
+        black.create("c4 e5", color="Black")
+        black.sync()
+        books = sync.list_books(self.server)
+        self.assertEqual([(b.name, b.color, b.side, b.moves) for b in books],
+                         [("B_test.bin", "Black", "Black", 2), ("W_test.bin", "White", "White", 3)])
+
+    def test_side_without_a_color(self):
+        self.assertEqual(sync.DriveBook("b_x.bin", None, 1, "").side, "Black")
+        self.assertIsNone(sync.DriveBook("x.bin", None, 1, "").side)
+        self.assertIsNone(sync.DriveBook("WB_x.bin", "Both", 1, "").side)
+
+    def test_open_brings_book_and_notes_and_syncs_from_then_on(self):
+        self.upload()
+        self.open(self.phone)
+        self.assertTrue(self.phone.has("e4", "e5"))
+        self.assertEqual(self.phone.book().note(board_after("e4")), "King's pawn")
+        self.assertEqual(self.phone.sync().describe(), "W_test.bin: up to date")
+        self.phone.add("c4")
+        self.phone.sync()  # no question: it is known to be the same book
+        self.pc.sync()
+        self.assertTrue(self.pc.has("", "c4"))
+
+    def test_deletion_after_opening_is_a_deletion(self):
+        self.upload()
+        self.open(self.phone)
+        book = self.phone.book()
+        book.delete(book.moves_deleted_with(self.phone.entry("", "d4", book)))
+        self.phone.sync()
+        self.pc.sync()
+        self.assertFalse(self.pc.has("", "d4"))
+
+    def test_the_same_book_here_is_merged_not_overwritten(self):
+        self.upload()
+        self.open(self.phone)
+        self.phone.add("c4")
+        self.open(self.phone)
+        self.assertTrue(self.phone.has("", "c4"))
+
+    def test_another_book_here_is_replaced_only_when_told(self):
+        self.upload()
+        self.phone.create("Nf3")
+        self.phone.book().set_note(board_after("Nf3"), "Reti")
+        with open(self.phone.path, "rb") as f:
+            before = f.read()
+        with self.assertRaises(sync.Occupied):
+            self.open(self.phone)
+        with open(self.phone.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.open(self.phone, replace=True)
+        self.assertFalse(self.phone.has("", "Nf3"))
+        self.assertEqual(self.phone.book().note(board_after("Nf3")), "")
+        self.assertIsNone(self.phone.book().notes_problem)
+
+    def test_an_empty_book_here_makes_way(self):
+        self.upload()
+        self.phone.create()
+        self.open(self.phone)
+        self.assertTrue(self.phone.has("", "d4"))
+
+    def test_gone_or_unusable_names(self):
+        with self.assertRaisesRegex(sync.SyncError, "no longer"):
+            self.open(self.phone, "W_gone.bin")
+        with self.assertRaisesRegex(sync.SyncError, "this name"):
+            self.open(self.phone, "../W_x.bin")
+
+    def test_an_empty_book_is_not_uploaded(self):
+        self.pc.create()
+        self.assertTrue(self.pc.sync().empty)
+        self.assertEqual(self.server.files, {})
+
+    def test_an_empty_book_here_is_pointed_out(self):
+        self.upload()
+        self.phone.create()
+        with self.assertRaises(sync.Decision) as asked:
+            self.phone.sync()
+        self.assertTrue(asked.exception.empty)
+        self.assertIn("empty", asked.exception.reason)
 
 
 class BrokenConnectionTest(unittest.TestCase):

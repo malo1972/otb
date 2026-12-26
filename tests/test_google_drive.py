@@ -99,7 +99,8 @@ class FakeGoogle(http.server.BaseHTTPRequestHandler):
         if path.path == "/files":
             query = urllib.parse.parse_qs(path.query)
             assert query["spaces"] == ["appDataFolder"]
-            return self._send(200, {"files": [{"id": i, "name": f["name"], "version": str(f["version"])}
+            return self._send(200, {"files": [{"id": i, "name": f["name"], "version": str(f["version"]),
+                                               "modifiedTime": "2026-12-26T10:00:00.000Z"}
                                               for i, f in self.state["files"].items()]})
         if path.path.startswith("/files/"):
             f = self.state["files"].get(path.path.rsplit("/", 1)[1])
@@ -236,6 +237,8 @@ class DriveTest(GoogleTestCase):
         book.add_move(board, board.parse_san("e4"))
         state = sync.SyncState(os.path.join(folder, "state"))
         self.assertTrue(sync.sync_book(sync.GoogleDrive("ref-1"), state, path, "W_e4.bin").created)
+        self.assertEqual([(b.name, b.moves, b.modified) for b in sync.list_books(sync.GoogleDrive("ref-1"))],
+                         [("W_e4.bin", len(book.entries), "2026-12-26T10:00:00.000Z")])
         self.assertEqual(sync.sync_book(sync.GoogleDrive("ref-1"), state, path, "W_e4.bin").describe(),
                          "W_e4.bin: up to date")
         self.assertEqual(sorted(f["name"] for f in self.state["files"].values()),

@@ -105,11 +105,24 @@ class SignInCode {
 /// The answer of a book's sync: [status] "ok" (text: what happened),
 /// "decide" (text: why the user has to choose), "signed_out" or "error".
 class SyncAnswer {
-  const SyncAnswer({required this.status, required this.text, this.canMerge = false});
+  const SyncAnswer({required this.status, required this.text, this.canMerge = false, this.empty = false});
 
   final String status;
   final String text;
   final bool canMerge;
+
+  /// "decide": the device's book has no moves, the one on Drive has.
+  final bool empty;
+}
+
+/// A book on Google Drive. [side]: "White", "Black" or null (either).
+class DriveBook {
+  const DriveBook({required this.name, required this.side, required this.moves, required this.modified});
+
+  final String name;
+  final String? side;
+  final int moves;
+  final DateTime? modified;
 }
 
 /// Google's sign-in through Play Services (MainActivity, "otb/google"):
@@ -211,7 +224,42 @@ class CoreBridge {
       status: json['status'] as String,
       text: json['text'] as String? ?? json['reason'] as String? ?? '',
       canMerge: json['can_merge'] as bool? ?? false,
+      empty: json['empty'] as bool? ?? false,
     );
+  }
+
+  /// The books on Google Drive, the last changed first; null with an answer
+  /// that tells the problem. [token], [kind]: as for [syncBook].
+  static Future<(List<DriveBook>?, SyncAnswer)> driveBooks(String token, String kind) async {
+    final json = await _call('drive_books', [token, kind]);
+    final answer = SyncAnswer(status: json['status'] as String, text: json['text'] as String? ?? '');
+    if (answer.status != 'ok') return (null, answer);
+    return (
+      [
+        for (final book in (json['books'] as List).cast<Map<String, dynamic>>())
+          DriveBook(
+            name: book['name'] as String,
+            side: book['side'] as String?,
+            moves: book['moves'] as int,
+            modified: DateTime.tryParse(book['modified'] as String)?.toLocal(),
+          ),
+      ],
+      answer,
+    );
+  }
+
+  /// Copies a book on Google Drive with its notes to [path]; status
+  /// "occupied": another book is there (call again with [replace]).
+  static Future<SyncAnswer> openDriveBook(
+    String token,
+    String kind,
+    String stateDir,
+    String path,
+    String name, {
+    bool replace = false,
+  }) async {
+    final json = await _call('open_drive_book', [token, kind, stateDir, path, name, replace]);
+    return SyncAnswer(status: json['status'] as String, text: json['text'] as String? ?? '');
   }
 
   /// Makes a picked file the book at [path]; a package brings its notes.

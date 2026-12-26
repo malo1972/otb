@@ -850,7 +850,28 @@ class _HomePageState extends State<HomePage> {
 
   /// The device's book and the one on Google Drive are not known to be the
   /// same book: the user chooses "merge", "mine" or "theirs"; null skips it.
-  Future<String?> _askSyncDecision(String name, SyncAnswer answer) => showDialog<String>(
+  Future<String?> _askSyncDecision(String name, SyncAnswer answer) async {
+    final choice = await _chooseSyncDecision(name, answer);
+    if (choice != 'mine' || !answer.empty || !mounted) return choice;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        icon: const Icon(Icons.warning_amber),
+        title: const Text('Replace with an empty book?'),
+        content: Text(
+          'The $name on this device is empty. It would replace the book on Google Drive, and all moves and '
+          'notes there would be lost.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Replace')),
+        ],
+      ),
+    );
+    return sure == true ? choice : null;
+  }
+
+  Future<String?> _chooseSyncDecision(String name, SyncAnswer answer) => showDialog<String>(
     context: context,
     builder: (dialog) => AlertDialog(
       title: Text('Sync $name'),
@@ -869,6 +890,161 @@ class _HomePageState extends State<HomePage> {
     ),
   );
 
+  /// The token for the bridge's calls and its kind ("access" from Play
+  /// Services, "device" from the code sign-in); null if there is none now.
+  Future<(String, String)?> _driveAccess({bool quiet = false}) async {
+    if (!settings.googlePlay) return (settings.googleToken, 'device');
+    try {
+      final token = await GoogleAuth.authorize(interactive: !quiet) ?? ''; // no sheet once allowed
+      return token.isEmpty ? null : (token, 'access');
+    } on PlatformException catch (error) {
+      Diagnostics.log('Google sign-in: ${error.code} ${error.message}');
+      if (mounted) setState(() => _syncState = _SyncState.unsynced);
+      if (!quiet) _message("Google sign-in didn't work: ${error.message}");
+      return null;
+    }
+  }
+
+  /// Google no longer takes the token: sign in again next time.
+  Future<void> _accessWithdrawn(String token, String kind) async {
+    if (kind == 'access') {
+      settings.googlePlay = false;
+      await GoogleAuth.clearToken(token);
+    } else {
+      settings.googleToken = '';
+    }
+  }
+
+  /// Books > Google Drive: signs in or out; just signed in on a device
+  /// without books: offers those on Drive.
+  Future<void> _googleDriveSettings() async {
+    final before = settings.googleSignedIn;
+    if (await _googleDrive() && !before && !BookSide.values.any(_hasBook)) await _openFromDrive(offered: true);
+  }
+
+  /// Open from Google Drive: a book there, chosen from a list, becomes the
+  /// book of its side, with its notes. [offered]: not asked for, so nothing
+  /// is said if there are no books on Drive.
+  Future<void> _openFromDrive({bool offered = false}) async {
+    if (_syncState == _SyncState.syncing) return;
+    if (!settings.googleSignedIn && !await _googleDrive()) return;
+    if (!mounted) return;
+    final access = await _driveAccess();
+    if (access == null || !mounted) return;
+    final (token, kind) = access;
+    _flushNote(); // into the open book, before its file may be replaced
+    Diagnostics.log('Open from Google Drive');
+
+    // runs a call with the spinner; null (after telling why) if it failed
+    Future<T?> onDrive<T>(Future<(T?, SyncAnswer)> Function() call) async {
+      setState(() => _opening = true);
+      try {
+        final (result, answer) = await call();
+        if (result != null) return result;
+        if (answer.status == 'signed_out') await _accessWithdrawn(token, kind);
+        _message(answer.text);
+      } catch (error) {
+        _message('$error');
+      } finally {
+        if (mounted) setState(() => _opening = false);
+      }
+      return null;
+    }
+
+    BookSide? opened;
+    final books = await onDrive(() => CoreBridge.driveBooks(token, kind));
+    if (!mounted) return;
+    if (books != null && books.isEmpty && !offered) {
+      _message('No books on your Google Drive yet. Sync them on the device that has them first.');
+    }
+    while (books != null && books.isNotEmpty) {
+      final book = await _chooseDriveBook(books);
+      if (book == null || !mounted) break;
+      final side =
+          BookSide.values.where((s) => s.marker == book.side).firstOrNull ?? _activeBook ?? opened ?? BookSide.white;
+      final folder = io.Directory('${(await getApplicationDocumentsDirectory()).path}/books');
+      await folder.create(recursive: true);
+      final path = '${folder.path}/${side.name}.bin';
+      final stateDir = '${(await getApplicationSupportDirectory()).path}/sync';
+      Future<SyncAnswer?> open({bool replace = false}) => onDrive(() async {
+        final answer = await CoreBridge.openDriveBook(token, kind, stateDir, path, book.name, replace: replace);
+        return (answer.status == 'ok' || answer.status == 'occupied' ? answer : null, answer);
+      });
+      var answer = await open();
+      if (!mounted) return;
+      if (answer?.status == 'occupied') {
+        if (!await _confirmReplace(side, book.name)) continue; // back to the list
+        answer = await open(replace: true);
+      }
+      if (answer == null || !mounted) break;
+      settings.setBook(side, path, book.name);
+      opened = side;
+      // a new device usually needs the other side's book as well
+      if (_hasBook(side.other) || !books.any((b) => b.side == side.other.marker)) break;
+    }
+    if (!mounted) return;
+    if (opened != null) await _activate(opened);
+    if (settings.googleSignedIn && _activeBook != null) await _syncBooks(quiet: true); // and the state of both books
+  }
+
+  Future<bool> _confirmReplace(BookSide side, String name) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Open from Google Drive'),
+          content: Text(
+            '$name replaces your ${side.marker} book ${settings.bookName(side) ?? ''} in the app, with its notes. '
+            'Changes made to that book are lost unless you have synced, shared or exported it.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Replace')),
+          ],
+        ),
+      ) ??
+      false;
+
+  /// The books on Google Drive to choose from; null: cancelled.
+  Future<DriveBook?> _chooseDriveBook(List<DriveBook> books) => showDialog<DriveBook>(
+    context: context,
+    builder: (dialog) => SimpleDialog(
+      title: const Text('Open from Google Drive'),
+      children: [
+        for (final book in books)
+          ListTile(
+            leading: switch (book.side) {
+              'White' => _sideDisc(BookSide.white),
+              'Black' => _sideDisc(BookSide.black),
+              _ => const Icon(Icons.menu_book),
+            },
+            title: Text(book.name.replaceFirst(RegExp(r'\.bin$', caseSensitive: false), '')),
+            subtitle: Text(
+              [
+                '${book.moves} move${book.moves == 1 ? '' : 's'}',
+                if (book.modified != null) _day(book.modified!),
+              ].join(' · '),
+            ),
+            trailing: BookSide.values.any((s) => _hasBook(s) && settings.bookName(s) == book.name)
+                ? const Icon(Icons.check) // in the app already
+                : null,
+            onTap: () => Navigator.pop(dialog, book),
+          ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  static String _day(DateTime t) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${t.day} ${months[t.month - 1]} ${t.year}';
+  }
+
   /// Syncs the White and the Black book with Google Drive, then reopens
   /// the open book as merged ([reactivate]). Not signed in yet: signs in
   /// first. [quiet] (at startup): only when signed in, no sheets, dialogs
@@ -878,20 +1054,9 @@ class _HomePageState extends State<HomePage> {
     if (_syncState == _SyncState.syncing) return;
     if (!settings.googleSignedIn && (quiet || !await _googleDrive())) return;
     if (!settings.googleSignedIn || !mounted) return;
-    var token = settings.googleToken;
-    var kind = 'device';
-    if (settings.googlePlay) {
-      kind = 'access';
-      try {
-        token = await GoogleAuth.authorize(interactive: !quiet) ?? ''; // no sheet once allowed
-      } on PlatformException catch (error) {
-        Diagnostics.log('Google sign-in: ${error.code} ${error.message}');
-        if (mounted) setState(() => _syncState = _SyncState.unsynced);
-        if (!quiet) _message("Google sign-in didn't work: ${error.message}");
-        return;
-      }
-      if (token.isEmpty || !mounted) return;
-    }
+    final access = await _driveAccess(quiet: quiet);
+    if (access == null || !mounted) return;
+    final (token, kind) = access;
     _flushNote(); // the note being written goes along
     Diagnostics.log('Sync books${quiet ? ' (startup)' : ''}');
     setState(() {
@@ -930,13 +1095,7 @@ class _HomePageState extends State<HomePage> {
           failed |= answer.status != 'ok';
           offline |= answer.status == 'offline';
           if (answer.status == 'signed_out') {
-            // sign in again next time
-            if (kind == 'access') {
-              settings.googlePlay = false;
-              await GoogleAuth.clearToken(token);
-            } else {
-              settings.googleToken = '';
-            }
+            await _accessWithdrawn(token, kind);
           }
           break;
         }
@@ -2284,6 +2443,15 @@ class _HomePageState extends State<HomePage> {
       },
     ),
     ListTile(
+      leading: const Icon(Icons.cloud_download_outlined),
+      title: const Text('Open from Google Drive'),
+      subtitle: const Text('A book synced on another device'),
+      onTap: () {
+        _closeMenu();
+        _openFromDrive();
+      },
+    ),
+    ListTile(
       leading: const Icon(Icons.note_add_outlined),
       title: const Text('New Book'),
       subtitle: const Text('An empty White or Black book'),
@@ -2318,7 +2486,7 @@ class _HomePageState extends State<HomePage> {
       subtitle: Text(settings.googleSignedIn ? 'Signed in · sign out' : 'Not signed in'),
       onTap: () {
         _closeMenu();
-        _googleDrive();
+        _googleDriveSettings();
       },
     ),
     ListTile(
@@ -2801,10 +2969,20 @@ class _HomePageState extends State<HomePage> {
                         SizedBox(
                           height: layout.strip,
                           child: Center(
-                            child: TextButton.icon(
-                              onPressed: _openBookMenu,
-                              icon: const Icon(Icons.folder_open),
-                              label: const Text('Import a book'),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: _openBookMenu,
+                                  icon: const Icon(Icons.folder_open),
+                                  label: const Text('Import a book'),
+                                ),
+                                TextButton.icon(
+                                  onPressed: _openFromDrive,
+                                  icon: const Icon(Icons.cloud_download_outlined),
+                                  label: const Text('Google Drive'),
+                                ),
+                              ],
                             ),
                           ),
                         )

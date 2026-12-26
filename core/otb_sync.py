@@ -24,6 +24,9 @@ the start (one device deleted the Sicilian, the other trained the Najdorf:
 the Najdorf stays with its moves from 1.e4 on, the rest of the Sicilian is
 gone; see _reconnect).
 
+A device without the books gets them with list_books and open_book. An
+empty book is not uploaded, so new devices don't fill the list.
+
 Only copies of the same book are merged: same book ID (every synced book
 gets one) and same color. Otherwise the caller asks the user (Decision).
 Before a file is replaced, its version on Drive is checked again, so two
@@ -83,11 +86,16 @@ class Decision(Exception):
     "theirs" (Drive's replaces the device's) or "merge" (both are put
     together; only offered when can_merge)."""
 
-    def __init__(self, name: str, reason: str, can_merge: bool):
+    def __init__(self, name: str, reason: str, can_merge: bool, empty: bool = False):
         super().__init__(reason)
         self.name = name
         self.reason = reason
         self.can_merge = can_merge
+        self.empty = empty  # the device's book has no moves, the one on Drive has
+
+
+class Occupied(Exception):
+    """open_book: another book is in the way at the path."""
 
 
 class _Changed(Exception):
@@ -387,13 +395,14 @@ class GoogleDrive:
         while True:
             query = urllib.parse.urlencode({
                 "spaces": "appDataFolder", "pageSize": "1000", "orderBy": "createdTime",
-                "fields": "nextPageToken,files(id,name,version)", **({"pageToken": page} if page else {})})
+                "fields": "nextPageToken,files(id,name,version,modifiedTime)", **({"pageToken": page} if page else {})})
             status, body = self._call("GET", f"{_FILES_URL}?{query}", what="listing the files")
             if status != 200:
                 raise SyncError(f"Google Drive answered {status} to listing the files.")
             answer = _json(body)
             for f in answer.get("files", []):
-                files.setdefault(f["name"], {"id": f["id"], "version": str(f.get("version", ""))})
+                files.setdefault(f["name"], {"id": f["id"], "version": str(f.get("version", "")),
+                                             "modified": f.get("modifiedTime", "")})
             page = answer.get("nextPageToken", "")
             if not page:
                 return files
@@ -401,6 +410,11 @@ class GoogleDrive:
     def check(self) -> None:
         """Signs in and reads the folder: raises SyncError with what is wrong."""
         self._files = self._list()
+
+    def names(self) -> dict[str, str]:
+        """The files in the folder: name -> when last changed (RFC 3339, UTC)."""
+        self._files = self._list()
+        return {name: info["modified"] for name, info in self._files.items()}
 
     def get(self, name: str) -> tuple[bytes | None, str | None]:
         """The file's content and version; (None, None) if it is not there."""
@@ -440,7 +454,8 @@ class GoogleDrive:
         if status != 200:
             raise SyncError(f"Google Drive answered {status} to writing {name}.")
         written = _json(answer)
-        current[name] = {"id": written.get("id", info and info["id"]), "version": str(written.get("version", ""))}
+        current[name] = {"id": written.get("id", info and info["id"]), "version": str(written.get("version", "")),
+                         "modified": ""}
         self._files = current
 
 
@@ -629,10 +644,13 @@ class SyncResult:
     received: int = 0  # moves and notes changed on the device
     sent: int = 0  # moves and notes changed on Drive
     created: bool = False  # the book was not on Drive yet
+    empty: bool = False  # nothing in it and not on Drive: not uploaded
     replaced: str | None = None  # "mine" / "theirs": one copy replaced the other
     notes_aside: list[str] = field(default_factory=list)
 
     def describe(self) -> str:
+        if self.empty:
+            return f"{self.name}: empty, not uploaded"
         if self.created:
             return f"{self.name}: uploaded"
         if self.replaced == "mine":
@@ -726,6 +744,9 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
     remote_data, remote_etag = dav.get(name)
     remote_notes_data, notes_etag = dav.get(notes_name)
 
+    if remote_data is None and not local and not local_notes:
+        result.empty = True  # e.g. the book a new device starts with: not into the list of books on Drive
+        return result
     if remote_data is None:  # not on Drive yet: upload this copy
         book_id = local_id if local_id is not None else _new_id()
         data = book_bytes(local, local_color, book_id)
@@ -762,7 +783,10 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
                           f"the one here a {local_color or 'colorless'} book.")
             else:
                 reason = f"{name} on Google Drive is a different book than the one here."
-            raise Decision(name, reason, can_merge=colors_fit)
+            empty = bool(remote) and not local
+            if empty:
+                reason += " The book here is empty."
+            raise Decision(name, reason, can_merge=colors_fit, empty=empty)
         if decision == "mine":
             book_id = local_id if local_id is not None else _new_id()
             data = book_bytes(local, local_color, book_id)
@@ -809,6 +833,84 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
         _write_local_notes(book_path, merged_notes, book_id, name, color, result)
     state.write(name, data, notes_data)
     return result
+
+
+# --- the books on Drive, for a device that does not have them yet ------------
+
+@dataclass(frozen=True)
+class DriveBook:
+    """A book on Google Drive."""
+    name: str  # its file name, e.g. "W_Najdorf.bin"
+    color: str | None  # "White", "Black", "Both" or None (no marker)
+    moves: int
+    modified: str  # RFC 3339, UTC; "" if unknown
+
+    @property
+    def side(self) -> str | None:
+        """The side it is a book for: its color, else what its name says; None: either."""
+        if self.color in ("White", "Black"):
+            return self.color
+        if self.color is None:
+            return {"W_": "White", "B_": "Black"}.get(self.name[:2].upper())
+        return None
+
+
+def list_books(dav) -> list[DriveBook]:
+    """The books on Drive, the last changed first (dav: a GoogleDrive)."""
+    books = []
+    for name, modified in dav.names().items():
+        if not name.lower().endswith(".bin") or not _is_file_name(name):
+            continue
+        data, _ = dav.get(name)
+        if data is None:
+            continue  # deleted this moment
+        entries, color, _ = parse_book(data)
+        books.append(DriveBook(name, color, len(entries), modified))
+    return sorted(books, key=lambda book: book.modified, reverse=True)
+
+
+def _is_file_name(name: str) -> bool:
+    """Whether a book can be saved under this name on this device."""
+    bad = '/\\:*?"<>|' if os.name == "nt" else "/\\"
+    return not any(c in bad or ord(c) < 32 for c in name) and name.strip(". ") != ""
+
+
+def open_book(dav, state: SyncState, book_path: str, name: str, replace: bool = False) -> SyncResult:
+    """Brings the book `name` on Drive, with its notes, to this device at
+    book_path; from then on sync_book keeps the two the same. A copy of the
+    same book already there is synced, so no change made here is lost.
+    Raises Occupied if another book with moves or notes is there, unless
+    `replace` is set: then it is overwritten, with its notes."""
+    if not _is_file_name(name):
+        raise SyncError(f"{name} can't be saved under this name on this device.")
+    data, version = dav.get(name)
+    if data is None:
+        raise SyncError(f"{name} is no longer on Google Drive.")
+    entries, color, book_id = parse_book(data)
+    if os.path.exists(book_path):
+        with open(book_path, "rb") as f:
+            local, local_color, local_id = parse_book(f.read())
+        if local_id is not None and local_id == book_id and local_color == color:
+            return sync_book(dav, state, book_path, name)
+        if (local or os.path.exists(notes_path(book_path))) and not replace:
+            raise Occupied()
+    notes_name = os.path.basename(notes_path(name))
+    notes_data, _ = dav.get(notes_name)
+    notes = _notes_of(notes_data, book_id) or {}
+    if book_id is None:  # not written by a sync: the ID makes it known from now on
+        book_id = _new_id()
+        data = book_bytes(entries, color, book_id)
+        try:
+            dav.put(name, data, version, existed=True)
+        except _Changed:
+            raise SyncError(f"{name} was just changed by another device; try again.") from None
+    _write_atomic(book_path, data)
+    if notes:
+        _write_atomic(notes_path(book_path), _notes_json(notes, book_id, name, color))
+    elif os.path.exists(notes_path(book_path)):
+        os.unlink(notes_path(book_path))  # of the book that was here
+    state.write(name, data, _notes_json(notes, book_id, name, color))
+    return SyncResult(name, received=len(entries) + len(notes), replaced="theirs")
 
 
 def _new_id() -> int:

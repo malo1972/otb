@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import json
 import math
 import os
@@ -44,7 +45,11 @@ from otb_sync import (  # noqa: E402
     Offline,
     SyncError,
     SyncState,
+    DriveBook,
+    Occupied,
     browser_sign_in,
+    list_books,
+    open_book,
     sign_out,
     sync_book,
 )
@@ -59,6 +64,7 @@ from otb_core import (  # noqa: E402
     TrainingSession,
     decode_move,
     notes_path,
+    parse_book,
     read_package,
     scan_pgn_players,
     unpack_package,
@@ -67,6 +73,7 @@ from otb_core import (  # noqa: E402
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
+    QEventLoop,
     QObject,
     QPoint,
     QPointF,
@@ -180,7 +187,7 @@ USER_ARROW_WIDTH = 10 / 512 * 8
 USER_CIRCLE_WIDTH = 4 / 64
 DRAG_SOURCE_COLOR = "#ffff0088"       # semi-transparent yellow for start square (hovering)
 SELECTED_SQUARE_COLOR = "#14551e80"   # clicked start square: Lichess' translucent green, rgba(20, 85, 30, 0.5)
-APP_VERSION = "1.7"
+APP_VERSION = "1.7.1"
 APP_ORG = "GambitGear"  # shared by all GambitGear apps: data/settings live under GambitGear/<app>
 APP_NAME = "OTB"
 USER_GUIDE_URL = "https://github.com/malo1972/otb#readme"
@@ -2035,6 +2042,24 @@ class SyncJob(QObject):
         self.done.emit({"lines": lines, "problems": problems, "signed_out": signed_out, "offline": offline})
 
 
+class DriveJob(QObject):
+    """One piece of work on Google Drive in a background thread:
+    done(what work(GoogleDrive) returned, or the exception it raised)."""
+
+    done = pyqtSignal(object)
+
+    def __init__(self, token: str, work):
+        super().__init__()
+        self.token, self.work = token, work
+
+    def run(self):
+        try:
+            result = self.work(GoogleDrive(self.token))
+        except Exception as error:  # noqa: BLE001 -- handed to the window
+            result = error
+        self.done.emit(result)
+
+
 class SignInJob(QObject):
     """Google's sign-in in a background thread: open_page(url) asks the
     window to show Google's page in the browser; then done(refresh token)
@@ -2173,6 +2198,54 @@ class GoogleDriveDialog(QDialog):
     def done(self, result):
         self._cancel()
         super().done(result)
+
+
+class DriveBooksDialog(QDialog):
+    """Open from Google Drive: the books there, one to choose (book).
+    here: the names of the books this computer has open already."""
+
+    def __init__(self, books: list[DriveBook], here: set[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(" ")
+        self.setMinimumWidth(520)
+        self.books = books
+        heading = QLabel("Open from Google Drive")
+        heading_font = heading.font()
+        heading_font.setBold(True)
+        heading_font.setPointSizeF(heading_font.pointSizeF() * 1.4)
+        heading.setFont(heading_font)
+        caption = QLabel("The book is copied to this computer with its notes and stays in sync from then on.")
+        self.list = QListWidget()
+        self.list.setSpacing(4)
+        for book in books:
+            details = [book.color or "no color", f"{book.moves:,} move{'s' * (book.moves != 1)}"]
+            if book.modified:
+                details.append(f"changed {self._day(book.modified)}")
+            if book.name in here:
+                details.append("open on this computer")
+            QListWidgetItem(f"{os.path.splitext(book.name)[0]}\n{' · '.join(details)}", self.list)
+        self.list.setCurrentRow(next((i for i, b in enumerate(books) if b.name not in here), 0))
+        self.list.itemDoubleClicked.connect(lambda _item: self.accept())
+        buttons = QDialogButtonBox()
+        buttons.addButton("Open", QDialogButtonBox.ButtonRole.AcceptRole).setDefault(True)
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        for widget in (heading, caption, self.list, buttons):
+            layout.addWidget(widget)
+
+    @staticmethod
+    def _day(modified: str) -> str:
+        try:
+            when = datetime.datetime.fromisoformat(modified.replace("Z", "+00:00")).astimezone()
+        except ValueError:
+            return modified
+        return f"{when.day} {when:%b %Y, %H:%M}"
+
+    def book(self) -> DriveBook:
+        return self.books[self.list.currentRow()]
 
 
 class NewBookDialog(QDialog):
@@ -3268,6 +3341,10 @@ class MainWindow(QMainWindow):
         new_action.triggered.connect(lambda: self._new_book_dialog())
         file_menu.addAction(new_action)
 
+        drive_action = QAction("Open from Google Drive…", self)
+        drive_action.triggered.connect(lambda: self._open_from_drive())
+        file_menu.addAction(drive_action)
+
         export_action = QAction("Export Book with Notes…", self)
         export_action.triggered.connect(self._export_package_dialog)
         file_menu.addAction(export_action)
@@ -3292,7 +3369,7 @@ class MainWindow(QMainWindow):
         sync_action.triggered.connect(lambda: self._sync_books())
         file_menu.addAction(sync_action)
         sync_settings_action = QAction("Google Drive…", self)
-        sync_settings_action.triggered.connect(self._google_drive_dialog)
+        sync_settings_action.triggered.connect(self._google_drive_settings)
         file_menu.addAction(sync_settings_action)
 
         file_menu.addSeparator()
@@ -3525,6 +3602,126 @@ class MainWindow(QMainWindow):
             self._set_sync_state("unsynced")
         return bool(dialog.token)
 
+    def _google_drive_settings(self):
+        """File > Google Drive…; just signed in on a computer without books: offers those on Drive."""
+        signed_in = bool(self._google_token())
+        if self._google_drive_dialog() and not signed_in and not self._have_moves():
+            self._open_from_drive(offered=True)
+
+    def _have_moves(self) -> bool:
+        """Whether the White or the Black book has any moves (a new computer
+        starts with an empty book)."""
+        for path in map(self._book_slot, ("White", "Black")):
+            if path and self._book_has_moves(path):
+                return True
+        return False
+
+    @staticmethod
+    def _book_has_moves(path: str) -> bool:
+        try:
+            with open(path, "rb") as f:
+                return bool(parse_book(f.read())[0])
+        except OSError:
+            return False
+
+    def _on_drive(self, label: str, work):
+        """Runs work(GoogleDrive) in a background thread behind a small
+        modal dialog and returns its result; raises what it raised."""
+        dialog = QProgressDialog(label, None, 0, 0, self)
+        dialog.setWindowTitle(" ")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.show()
+        loop = QEventLoop()
+        results = []
+        job = DriveJob(self._google_token(), work)
+
+        def finished(result):
+            results.append(result)
+            loop.quit()
+
+        job.done.connect(finished)
+        threading.Thread(target=job.run, daemon=True).start()
+        loop.exec()
+        dialog.close()
+        if isinstance(results[0], Exception):
+            raise results[0]
+        return results[0]
+
+    def _open_from_drive(self, offered: bool = False):
+        """File > Open from Google Drive…: a book there, chosen from a list,
+        becomes the book of its side here. offered: not asked for, so
+        nothing is said if there are no books on Drive."""
+        if self._sync_state == "syncing":
+            return
+        if not self._google_token() and not self._google_drive_dialog():
+            return
+        self._flush_note()
+        training = self.mode in TRAIN_MODES
+        if training:
+            self._stop_training()
+        opened = False
+        try:
+            books = self._on_drive("Looking for books on Google Drive…", list_books)
+            if not books and not offered:
+                QMessageBox.information(
+                    self, "Open from Google Drive",
+                    "There are no books on your Google Drive yet.\n"
+                    "Sync Books on the device that has your books, then try again here.")
+            while books:
+                here = {os.path.basename(p) for p in map(self._book_slot, ("White", "Black")) if p}
+                dialog = DriveBooksDialog(books, here, self)
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    break
+                book = dialog.book()
+                side = book.side or self.book_side
+                if not self._fetch_book(book, side):
+                    continue  # not replaced: back to the list
+                opened = True
+                # a new computer usually needs the other side's book as well
+                other = "Black" if side == "White" else "White"
+                slot = self._book_slot(other)
+                if (slot and self._book_has_moves(slot)) or not any(b.side == other for b in books):
+                    break
+        except NotSignedIn as error:
+            _settings().setValue("google_refresh_token", "")  # sign in again next time
+            self._set_sync_state(None)
+            QMessageBox.warning(self, "Open from Google Drive", str(error))
+        except (SyncError, OSError) as error:
+            QMessageBox.warning(self, "Open from Google Drive", str(error))
+        if training and not opened:
+            self._start_training()
+        if self._google_token():
+            self._sync_books(quiet=True)  # and the status bar's word for both books
+
+    def _fetch_book(self, book: DriveBook, side: str) -> bool:
+        """Copies the book from Drive and opens it; False if the user keeps
+        the other book that is in its place."""
+        path = next((p for p in map(self._book_slot, ("White", "Black")) if p and os.path.basename(p) == book.name),
+                    os.path.join(self._book_folder(), book.name))
+        state = SyncState(self._sync_state_dir())
+        label = f"Opening {book.name}…"
+        try:
+            self._on_drive(label, lambda drive: open_book(drive, state, path, book.name))
+        except Occupied:
+            reply = QMessageBox.question(
+                self, "Open from Google Drive",
+                f"There is already another book {book.name} in {os.path.dirname(path)}.\n"
+                "Replace it, and its notes, with the book from Google Drive?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return False
+            self._on_drive(label, lambda drive: open_book(drive, state, path, book.name, replace=True))
+        self._activate_book(side, path)
+        return True
+
+    @staticmethod
+    def _sync_state_dir() -> str:
+        return os.path.join(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "sync")
+
     def _ask_sync_decision(self, decision: Decision) -> str | None:
         """The device's book and the server's are not known to be the same
         book: the user chooses. None: skip this book."""
@@ -3545,7 +3742,18 @@ class MainWindow(QMainWindow):
         theirs = box.addButton("Take Google Drive's", QMessageBox.ButtonRole.ActionRole)
         box.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        return {merge: "merge", mine: "mine", theirs: "theirs"}.get(box.clickedButton())
+        choice = {merge: "merge", mine: "mine", theirs: "theirs"}.get(box.clickedButton())
+        if choice == "mine" and decision.empty:
+            reply = QMessageBox.warning(
+                self, "Sync Books",
+                f"The {decision.name} on this computer is empty. It would replace the book on Google Drive, "
+                "and all moves and notes there would be lost.\nReplace it anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return None
+        return choice
 
     def _sync_stamps_now(self) -> dict:
         """When the White and Black books and their notes last changed."""
@@ -3582,9 +3790,13 @@ class MainWindow(QMainWindow):
         the outcome (a question about a book waits for a sync by hand)."""
         if self._sync_state == "syncing":
             return
-        if not self._google_token() and (quiet or not self._google_drive_dialog()):
-            self._set_sync_state(None)
-            return
+        if not self._google_token():
+            if quiet or not self._google_drive_dialog():
+                self._set_sync_state(None)
+                return
+            if not self._have_moves():  # a new computer: nothing to sync, but maybe books to fetch
+                self._open_from_drive(offered=True)
+                return
         self._flush_note()  # the note being written goes along
         books = [(path, os.path.basename(path)) for path in map(self._book_slot, ("White", "Black")) if path]
         if not books:
@@ -3595,8 +3807,7 @@ class MainWindow(QMainWindow):
         self._sync_training = self.mode in TRAIN_MODES
         if self._sync_training:
             self._stop_training()
-        state_dir = os.path.join(
-            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "sync")
+        state_dir = self._sync_state_dir()
         self._set_sync_state("syncing")
         # no moves are added to a book while it is being merged: a modal
         # dialog, or (quiet) the window locked

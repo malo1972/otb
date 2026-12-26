@@ -363,22 +363,57 @@ def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decis
     refresh token from the code sign-in).
     decision: "" or the user's answer to a question asked before ("merge",
     "mine", "theirs"). Returns {"status": "ok", "text": what happened},
-    {"status": "decide", "reason": ..., "can_merge": ...},
+    {"status": "decide", "reason": ..., "can_merge": ..., "empty": ...},
     {"status": "signed_out", "text": ...} (sign in again) or
     {"status": "error", "text": ...}. Reopen the book afterwards."""
-    from otb_sync import Decision, GoogleDrive, NotSignedIn, Offline, SyncError, SyncState
+    from otb_sync import Decision, SyncState
     from otb_sync import sync_book as sync
 
-    try:
-        drive = GoogleDrive(access_token=token) if kind == "access" else GoogleDrive(token, "device")
+    def work(drive):
         drive.check()
-        result = sync(drive, SyncState(state_dir), path, name, decision or None)
-        return json.dumps({"status": "ok", "text": result.describe()})
-    except Decision as question:
-        return json.dumps({"status": "decide", "reason": question.reason, "can_merge": question.can_merge})
+        try:
+            result = sync(drive, SyncState(state_dir), path, name, decision or None)
+        except Decision as question:
+            return {"status": "decide", "reason": question.reason, "can_merge": question.can_merge,
+                    "empty": question.empty}
+        return {"status": "ok", "text": result.describe()}
+
+    return _on_drive(token, kind, work, name)
+
+
+def drive_books(token: str, kind: str) -> str:
+    """The books on Google Drive (token, kind: see sync_book): {"status":
+    "ok", "books": [{name, side, moves, modified}]} or a problem as there."""
+    from otb_sync import list_books
+
+    return _on_drive(token, kind, lambda drive: {"status": "ok", "books": [
+        {"name": b.name, "side": b.side, "moves": b.moves, "modified": b.modified} for b in list_books(drive)]})
+
+
+def open_drive_book(token: str, kind: str, state_dir: str, path: str, name: str, replace: bool) -> str:
+    """Copies the book `name` on Google Drive, with its notes, to `path`.
+    {"status": "ok"}, {"status": "occupied"} (another book is there: ask,
+    then call again with replace) or a problem as from sync_book."""
+    from otb_sync import Occupied, SyncState, open_book as fetch
+
+    def work(drive):
+        try:
+            return {"status": "ok", "text": fetch(drive, SyncState(state_dir), path, name, bool(replace)).describe()}
+        except Occupied:
+            return {"status": "occupied"}
+
+    return _on_drive(token, kind, work, name)
+
+
+def _on_drive(token: str, kind: str, work, name: str = "") -> str:
+    """The JSON of what work(drive) returns, or of what went wrong."""
+    from otb_sync import GoogleDrive, NotSignedIn, Offline, SyncError
+
+    try:
+        return json.dumps(work(GoogleDrive(access_token=token) if kind == "access" else GoogleDrive(token, "device")))
     except NotSignedIn as error:
         return json.dumps({"status": "signed_out", "text": str(error)})
     except Offline as error:
         return json.dumps({"status": "offline", "text": str(error)})
     except (SyncError, OSError) as error:
-        return json.dumps({"status": "error", "text": f"{name}: {error}"})
+        return json.dumps({"status": "error", "text": f"{name}: {error}" if name else str(error)})

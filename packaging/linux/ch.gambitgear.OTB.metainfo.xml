@@ -67,6 +67,18 @@
   </supports>
 
   <releases>
+    <release version="1.7.1" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Open from Google Drive lists the books you have synced on other
+          devices; the one you pick is copied here with its notes and stays in
+          sync. OTB offers the list when you sign in on a computer without
+          books.</li>
+          <li>OTB warns before an empty book replaces one on Google Drive, and
+          no longer uploads empty books.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7" date="2026-12-26">
       <description>
         <ul>
