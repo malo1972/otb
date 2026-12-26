@@ -18,11 +18,21 @@ merged move by move against the base, the copy both had after the last sync
 (kept on the device, see SyncState). What changed on one side only wins:
 added and deleted moves, weights, stars, mastery, notes. Where both changed
 the same thing differently: the higher weight, the more recently trained
-mastery, a star if either set one, both note texts. A move deleted on one
+mastery, a star if either set one, both note texts (only the longer one if it
+contains the other). A move deleted on one
 side but changed on the other is kept, and so is the line leading to it from
 the start (one device deleted the Sicilian, the other trained the Najdorf:
 the Najdorf stays with its moves from 1.e4 on, the rest of the Sicilian is
 gone; see _reconnect).
+
+A sync runs while the user goes on working: what changes on the device
+meanwhile is merged into the result (see _write_local) and goes along the
+next time. AutoSync tells the apps when to sync by themselves.
+
+An old copy of a book put in place of the current one looks as if every move
+added since had been deleted. So before a sync deletes unusually many moves on
+Drive, and with them on every device, the user is asked (see _many): delete
+them everywhere, or keep them (then the two copies are put together).
 
 A device without the books gets them with list_books and open_book. An
 empty book is not uploaded, so new devices don't fill the list.
@@ -53,6 +63,7 @@ import chess
 import chess.polyglot
 
 from otb_core import (
+    FILE_LOCK,
     NOTE_KINDS,
     START_KEY,
     BookEntry,
@@ -61,6 +72,7 @@ from otb_core import (
     _write_atomic,
     book_bytes,
     decode_move,
+    file_stamps,
     format_book_id,
     is_starred,
     notes_path,
@@ -72,6 +84,10 @@ from otb_core import (
 
 TIMEOUT_S = 20
 TRIES = 3  # a request whose connection broke off is sent again this often
+MANY_MOVES = 20  # a sync that deletes more moves on Drive than this and
+MANY_SHARE = 0.05  # more than this share of the book, or
+MANY_ANYWAY = 100  # more than this in a book of any size: asks first
+
 ATTEMPTS = 3  # the copy on Drive changed during the sync: merge again this often
 
 
@@ -84,13 +100,18 @@ class Decision(Exception):
     (or that can't be told): the user decides, then sync_book runs again
     with decision="mine" (the device's book replaces Drive's),
     "theirs" (Drive's replaces the device's) or "merge" (both are put
-    together; only offered when can_merge)."""
+    together; only offered when can_merge).
 
-    def __init__(self, name: str, reason: str, can_merge: bool, empty: bool = False):
+    deletes: they are the same book, but the sync would delete that many
+    moves on Drive; the decisions are then "delete" (everywhere) or "keep"
+    (the moves come back to this device)."""
+
+    def __init__(self, name: str, reason: str, can_merge: bool, empty: bool = False, deletes: int = 0):
         super().__init__(reason)
         self.name = name
         self.reason = reason
         self.can_merge = can_merge
+        self.deletes = deletes
         self.empty = empty  # the device's book has no moves, the one on Drive has
 
 
@@ -543,6 +564,10 @@ def merge_entries(base: list[BookEntry] | None, local: list[BookEntry],
     base_by = {_ident(e): e for e in base or []}
     local_by = {_ident(e): e for e in local}
     remote_by = {_ident(e): e for e in remote}
+    # only one side changed anything (nearly always): its copy as it is
+    one_sided = base is not None and any(
+        {i: _fields(e) for i, e in side.items()} == {i: _fields(e) for i, e in base_by.items()}
+        for side in (local_by, remote_by))
     order = list(local_by) + [i for i in remote_by if i not in local_by]
     merged = []
     for ident in order:
@@ -563,7 +588,7 @@ def merge_entries(base: list[BookEntry] | None, local: list[BookEntry],
             trained = _three_way(fb[1], fl[1], fr[1], _later_training)
             starred = _three_way(fb[2], fl[2], fr[2], lambda x, y: x or y)
         merged.append(BookEntry(*ident, weight, _learn(trained, starred)))
-    return _reconnect(merged, (local, remote))
+    return merged if one_sided else _reconnect(merged, (local, remote))
 
 
 def _walk(entries: list[BookEntry]) -> dict[int, BookEntry | None]:
@@ -618,10 +643,17 @@ def _reconnect(merged: list[BookEntry], sources: tuple[list[BookEntry], ...]) ->
     return merged
 
 
+def _both_texts(a: str, b: str) -> str:
+    if a in b or b in a:
+        return max(a, b, key=len)
+    return f"{a}\n\n{b}"
+
+
 def merge_notes(base: dict[int, Note] | None, local: dict[int, Note],
                 remote: dict[int, Note]) -> dict[int, Note]:
     """The three-way merge of the notes, position by position and text by
-    text; a text both sides changed differently keeps both versions."""
+    text; a text both sides changed differently keeps both versions, or only
+    the longer one if it contains the other."""
     base = base or {}
     merged = {}
     for key in list(local) + [k for k in remote if k not in local]:
@@ -630,7 +662,7 @@ def merge_notes(base: dict[int, Note] | None, local: dict[int, Note],
         texts = {}
         for kind in NOTE_KINDS:
             texts[kind] = _three_way((b or empty).get(kind), (lo or empty).get(kind), (r or empty).get(kind),
-                                     lambda x, y: "\n\n".join(t for t in (x, y) if t))
+                                     _both_texts)
         if any(texts.values()):
             merged[key] = Note((lo or r).fen, **texts)
     return merged
@@ -647,6 +679,8 @@ class SyncResult:
     empty: bool = False  # nothing in it and not on Drive: not uploaded
     replaced: str | None = None  # "mine" / "theirs": one copy replaced the other
     notes_aside: list[str] = field(default_factory=list)
+    # the device's files as they were synced (file_stamps); None: changed meanwhile, to be synced again
+    stamp: tuple | None = None
 
     def describe(self) -> str:
         if self.empty:
@@ -710,13 +744,66 @@ def _write_local_notes(book_path: str, notes: dict[int, Note], book_id: int, nam
             os.unlink(path)  # all of this book's notes were deleted
 
 
+@dataclass
+class _Local:
+    """The device's copy of a book, as read at one moment."""
+    data: bytes
+    notes_data: bytes | None
+    entries: list[BookEntry]
+    color: str | None
+    book_id: int | None
+    notes: dict[int, Note]
+    stamp: tuple
+
+
+def _read_local(book_path: str) -> _Local:
+    with FILE_LOCK:
+        stamp = file_stamps(book_path)
+        with open(book_path, "rb") as f:
+            data = f.read()
+        try:
+            with open(notes_path(book_path), "rb") as f:
+                notes_data = f.read()
+        except FileNotFoundError:
+            notes_data = None
+    entries, color, book_id = parse_book(data)
+    return _Local(data, notes_data, entries, color, book_id, _notes_of(notes_data, book_id) or {}, stamp)
+
+
+def _write_local(book_path: str, name: str, read: _Local, entries: list[BookEntry], notes: dict[int, Note],
+                 color: str | None, book_id: int, result: SyncResult) -> None:
+    """Brings the synced book to the device; only the files that differ are
+    written. What the user changed since the copy was `read` stays: it is
+    merged in, and the next sync sends it (result.stamp None)."""
+    with FILE_LOCK:
+        now = _read_local(book_path)
+        changed = (now.data, now.notes_data) != (read.data, read.notes_data)
+        if changed:
+            if now.book_id not in (read.book_id, book_id):
+                return  # another book was put in its place
+            entries = merge_entries(read.entries, now.entries, entries)
+            notes = merge_notes(read.notes, now.notes, notes)
+            if now.color != read.color:
+                color = now.color
+        if _count(now.entries, entries, {}, {}) or (now.color, now.book_id) != (color, book_id):
+            _write_atomic(book_path, book_bytes(entries, color, book_id))
+        if now.book_id != book_id or (_notes_of(now.notes_data, book_id) or {}) != notes:
+            _write_local_notes(book_path, notes, book_id, name, color, result)
+        result.stamp = None if changed else file_stamps(book_path)
+
+
+def _many(deleted: int, moves: int) -> bool:
+    """Whether a sync deleting so many of a book's moves asks first."""
+    return deleted > MANY_ANYWAY or (deleted > MANY_MOVES and deleted > MANY_SHARE * moves)
+
+
 def sync_book(dav, state: SyncState, book_path: str, name: str,
               decision: str | None = None) -> SyncResult:
     """Syncs the device's book at book_path with the file `name` on Drive
     (dav: a GoogleDrive, or anything with its check, get and put);
     afterwards both hold the merged book. Raises Decision
-    when the two are not copies of the same book (run again with the
-    user's decision), SyncError when the sync can't be done."""
+    when the two are not copies of the same book, or the sync would delete
+    unusually many moves (run again with the user's decision), SyncError when the sync can't be done."""
     for _ in range(ATTEMPTS):
         try:
             return _sync_once(dav, state, book_path, name, decision)
@@ -729,22 +816,16 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
     result = SyncResult(name)
     notes_name = os.path.basename(notes_path(name))
     try:
-        with open(book_path, "rb") as f:
-            local_data = f.read()
+        read = _read_local(book_path)
     except OSError as error:
         raise SyncError(f"{name} can't be read: {error}") from None
-    local, local_color, local_id = parse_book(local_data)
-    try:
-        with open(notes_path(book_path), "rb") as f:
-            local_notes_data = f.read()
-    except FileNotFoundError:
-        local_notes_data = None
-    local_notes = _notes_of(local_notes_data, local_id) or {}
+    local, local_color, local_id, local_notes = read.entries, read.color, read.book_id, read.notes
 
     remote_data, remote_etag = dav.get(name)
     remote_notes_data, notes_etag = dav.get(notes_name)
 
     if remote_data is None and not local and not local_notes:
+        result.stamp = read.stamp
         result.empty = True  # e.g. the book a new device starts with: not into the list of books on Drive
         return result
     if remote_data is None:  # not on Drive yet: upload this copy
@@ -753,9 +834,8 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
         notes_data = _notes_json(local_notes, book_id, name, local_color)
         dav.put(name, data, None, existed=False)
         dav.put(notes_name, notes_data, notes_etag, existed=remote_notes_data is not None)
-        if book_id != local_id:
-            _write_atomic(book_path, data)  # the book's ID: from now on it is known
-            _write_local_notes(book_path, local_notes, book_id, name, local_color, result)
+        # the book's ID: from now on it is known
+        _write_local(book_path, name, read, local, local_notes, local_color, book_id, result)
         state.write(name, data, notes_data)
         result.created = True
         return result
@@ -793,9 +873,7 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
             notes_data = _notes_json(local_notes, book_id, name, local_color)
             dav.put(name, data, remote_etag, existed=True)
             dav.put(notes_name, notes_data, notes_etag, existed=remote_notes_data is not None)
-            if book_id != local_id:
-                _write_atomic(book_path, data)
-                _write_local_notes(book_path, local_notes, book_id, name, local_color, result)
+            _write_local(book_path, name, read, local, local_notes, local_color, book_id, result)
             state.write(name, data, notes_data)
             result.replaced = "mine"
             return result
@@ -806,8 +884,10 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
             if book_id != remote_id:
                 dav.put(name, data, remote_etag, existed=True)
                 dav.put(notes_name, notes_data, notes_etag, existed=remote_notes_data is not None)
-            _write_atomic(book_path, data)
-            _write_local_notes(book_path, remote_notes, book_id, name, remote_color, result)
+            with FILE_LOCK:
+                _write_atomic(book_path, data)
+                _write_local_notes(book_path, remote_notes, book_id, name, remote_color, result)
+                result.stamp = file_stamps(book_path)
             state.write(name, data, notes_data)
             result.replaced = "theirs"
             return result
@@ -816,7 +896,17 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
 
     book_id = remote_id if remote_id is not None else (local_id if local_id is not None else _new_id())
     color = local_color or remote_color
+    if decision == "keep":
+        base = base_notes = None  # nothing counts as deleted: both copies put together
     merged = merge_entries(base, local, remote)
+    if base is not None and decision != "delete":
+        kept = {_ident(e) for e in merged}
+        deleted = sum(_ident(e) not in kept for e in remote)
+        if _many(deleted, len(remote)):
+            raise Decision(
+                name, f"{deleted} of the {len(remote)} moves of {name} on Google Drive are no longer in the book here. "
+                "Syncing deletes them on all your devices. Did you delete them, or is this an older copy of the book?",
+                can_merge=False, deletes=deleted)
     merged_notes = merge_notes(base_notes, local_notes, remote_notes)
     data = book_bytes(merged, color, book_id)
     notes_data = _notes_json(merged_notes, book_id, name, color)
@@ -827,12 +917,73 @@ def _sync_once(dav, state: SyncState, book_path: str, name: str, decision: str |
     if remote_notes_data is None or _notes_of(remote_notes_data, book_id) != merged_notes:
         dav.put(notes_name, notes_data, notes_etag, existed=remote_notes_data is not None)
     result.received = _count(local, merged, local_notes, merged_notes)
-    if result.received or local_color != color or local_id != book_id:
-        _write_atomic(book_path, data)
-    if result.received or local_id != book_id or _notes_of(local_notes_data, book_id) != merged_notes:
-        _write_local_notes(book_path, merged_notes, book_id, name, color, result)
+    _write_local(book_path, name, read, merged, merged_notes, color, book_id, result)
     state.write(name, data, notes_data)
     return result
+
+
+# --- when to sync ------------------------------------------------------------
+
+class AutoSync:
+    """Tells an app when to sync by itself: shortly after the last change,
+    and now and then while changes keep coming (training). The app asks
+    every few seconds (due) and reports how each sync ended."""
+
+    QUIET_S = 10  # after the last change
+    LONGEST_S = 60  # after the first one, however many follow
+    OFFLINE_S = 60  # offline: tried again after this time
+    PROBLEM_S = 300  # another problem, e.g. the Drive is full
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._synced: dict[str, tuple] = {}  # book path -> its file_stamps after the last sync
+        self._asking: dict[str, tuple] = {}  # a question is open: only a sync by hand, or after the next change
+        self._seen: dict[str, tuple] = {}
+        self._first: float | None = None  # when the first change not synced yet was seen, and the last one
+        self._last = 0.0
+        self._not_before = float("-inf")
+
+    def unsynced(self, paths: list[str]) -> list[str]:
+        """The books that changed since their last sync (or had none yet)."""
+        stamps = {path: file_stamps(path) for path in paths}
+        return [p for p, stamp in stamps.items() if stamp[0] is not None and self._synced.get(p) != stamp]
+
+    def to_send(self, paths: list[str]) -> list[str]:
+        """The unsynced books, without those waiting for the user's answer."""
+        return [p for p in self.unsynced(paths) if self._asking.get(p) != file_stamps(p)]
+
+    def due(self, paths: list[str]) -> list[str]:
+        """The books to sync now."""
+        books = self.to_send(paths)
+        now = self._clock()
+        seen = {path: file_stamps(path) for path in books}
+        if not books:
+            self._first = None
+        elif self._first is None:
+            self._first = self._last = now
+        elif seen != self._seen:
+            self._last = now
+        self._seen = seen
+        if not books or now < self._not_before:
+            return []
+        return books if now - self._last >= self.QUIET_S or now - self._first >= self.LONGEST_S else []
+
+    def done(self, path: str, stamp: tuple | None) -> None:
+        """The book was synced (stamp: SyncResult.stamp)."""
+        self._asking.pop(path, None)
+        if stamp is None:
+            self._synced.pop(path, None)
+        else:
+            self._synced[path] = stamp
+        self._first = None
+        self._not_before = float("-inf")
+
+    def asking(self, path: str) -> None:
+        """The sync of the book needs the user's decision."""
+        self._asking[path] = file_stamps(path)
+
+    def failed(self, offline: bool) -> None:
+        self._not_before = self._clock() + (self.OFFLINE_S if offline else self.PROBLEM_S)
 
 
 # --- the books on Drive, for a device that does not have them yet ------------
@@ -891,7 +1042,10 @@ def open_book(dav, state: SyncState, book_path: str, name: str, replace: bool = 
         with open(book_path, "rb") as f:
             local, local_color, local_id = parse_book(f.read())
         if local_id is not None and local_id == book_id and local_color == color:
-            return sync_book(dav, state, book_path, name)
+            try:
+                return sync_book(dav, state, book_path, name)
+            except Decision:  # moves are missing here: the user is fetching them
+                return sync_book(dav, state, book_path, name, "keep")
         if (local or os.path.exists(notes_path(book_path))) and not replace:
             raise Occupied()
     notes_name = os.path.basename(notes_path(name))

@@ -78,6 +78,9 @@
           equally often.</li>
           <li>Build mode also saves the moves leading to the one you play, if
           they are not in the book yet.</li>
+          <li>Changes are synced by themselves: shortly after you made them and
+          when you close OTB. OTB asks before a sync deletes unusually many
+          moves.</li>
           <li>Two OTB windows with the same book no longer overwrite each
           other's changes.</li>
           <li>OTB warns before an empty book replaces one on Google Drive, and

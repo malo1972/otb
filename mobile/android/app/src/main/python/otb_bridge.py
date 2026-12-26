@@ -358,15 +358,49 @@ def sign_out(token: str) -> str:
     return json.dumps({"ok": True})
 
 
+_auto_sync = None  # otb_sync.AutoSync: when to sync by itself
+
+
+def _auto():
+    global _auto_sync
+    if _auto_sync is None:
+        from otb_sync import AutoSync
+        _auto_sync = AutoSync()
+    return _auto_sync
+
+
+def sync_check(paths_json: str) -> str:
+    """Which of the books (a JSON list of paths) changed since their last
+    sync: {"unsynced": [paths], "send": [those not waiting for the user's
+    answer], "due": [those to be synced now by itself]}."""
+    paths, auto = json.loads(paths_json), _auto()
+    return json.dumps({"unsynced": auto.unsynced(paths), "send": auto.to_send(paths), "due": auto.due(paths)})
+
+
+def sync_failed() -> str:
+    """A sync could not even start (no access token): not tried again at once."""
+    _auto().failed(offline=True)
+    return "{}"
+
+
+def refresh_book() -> str:
+    """Takes what a sync in the background brought into the open book; a
+    training goes on. {"changed": there was something}."""
+    return json.dumps({"changed": _book is not None and _book.take_outside_changes()})
+
+
 def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decision: str) -> str:
     """Syncs the book file at `path` with `name` on Google Drive. kind:
     "access" (token: an access token from Play Services) or "device" (a
     refresh token from the code sign-in).
     decision: "" or the user's answer to a question asked before ("merge",
-    "mine", "theirs"). Returns {"status": "ok", "text": what happened},
-    {"status": "decide", "reason": ..., "can_merge": ..., "empty": ...},
+    "mine", "theirs"; if "deletes" was not 0: "keep", "delete"). Returns
+    {"status": "ok", "text": what happened}, {"status": "decide",
+    "reason": ..., "can_merge": ..., "empty": ..., "deletes": moves},
     {"status": "signed_out", "text": ...} (sign in again) or
-    {"status": "error", "text": ...}. Reopen the book afterwards."""
+    {"status": "error", "text": ...}. Afterwards reopen the book or call
+    refresh_book. Runs in a thread of its own (MainActivity), so the book
+    can be used meanwhile; it touches only the files."""
     from otb_sync import Decision, SyncState
     from otb_sync import sync_book as sync
 
@@ -375,11 +409,17 @@ def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decis
         try:
             result = sync(drive, SyncState(state_dir), path, name, decision or None)
         except Decision as question:
+            _auto().asking(path)
             return {"status": "decide", "reason": question.reason, "can_merge": question.can_merge,
-                    "empty": question.empty}
+                    "empty": question.empty, "deletes": question.deletes}
+        _auto().done(path, result.stamp)
         return {"status": "ok", "text": result.describe()}
 
-    return _on_drive(token, kind, work, name)
+    answer = _on_drive(token, kind, work, name)
+    status = json.loads(answer)["status"]
+    if status not in ("ok", "decide"):
+        _auto().failed(status == "offline")
+    return answer
 
 
 def drive_books(token: str, kind: str) -> str:

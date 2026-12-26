@@ -172,8 +172,10 @@ class _HomePageState extends State<HomePage> {
 
   /// Sync Books: a mark on the book button's symbol; null when not signed in.
   _SyncState? _syncState;
-  String _syncStamps = ''; // _currentStamps() after the last sync
   Timer? _syncWatch;
+  bool _syncChecking = false;
+  Future<void>? _backgroundSync; // the one going on; it doesn't lock the screen
+  DateTime _lastFetch = DateTime.now(); // when all books were last synced
 
   @override
   void initState() {
@@ -184,8 +186,15 @@ class _HomePageState extends State<HomePage> {
       onHide: () {
         Diagnostics.log('App hidden');
         _saveSession();
+        // Android may pause the app any moment: the last changes go now
+        // (else when the app is back)
+        _checkSynced(leaving: true);
       },
-      onShow: () => Diagnostics.log('App shown'),
+      onShow: () {
+        Diagnostics.log('App shown');
+        // what other devices changed meanwhile
+        if (DateTime.now().difference(_lastFetch) > const Duration(seconds: 5)) _syncInBackground(_syncedPaths);
+      },
     );
     Diagnostics.status = _diagnosticStatus;
     // short screens: the note box opens to two lines while in use
@@ -542,6 +551,7 @@ class _HomePageState extends State<HomePage> {
     }
     final path = '${folder.path}/${side.name}.bin';
     try {
+      await _backgroundSync; // not while it works on the file
       await CoreBridge.installBook(picked.path, path);
     } catch (error) {
       if (await picked.exists()) await picked.delete();
@@ -701,6 +711,7 @@ class _HomePageState extends State<HomePage> {
       final folder = io.Directory('${(await getApplicationDocumentsDirectory()).path}/books');
       await folder.create(recursive: true);
       final path = '${folder.path}/${side.name}.bin';
+      await _backgroundSync; // not while it works on the file
       await CoreBridge.newBook(path, side.marker);
       settings.setBook(side, path, name);
       await _activate(side);
@@ -877,21 +888,40 @@ class _HomePageState extends State<HomePage> {
 
   Future<String?> _chooseSyncDecision(String name, SyncAnswer answer) => showDialog<String>(
     context: context,
-    builder: (dialog) => AlertDialog(
-      title: Text('Sync $name'),
-      content: Text(
-        '${answer.text}\n\n'
-        '${answer.canMerge ? 'Merge both: all moves and notes of both copies in one book.\n' : ''}'
-        "Keep mine: this device's book replaces the one on Google Drive.\n"
-        "Take Drive's: the book on Google Drive replaces this device's.",
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Skip')),
-        if (answer.canMerge) TextButton(onPressed: () => Navigator.pop(dialog, 'merge'), child: const Text('Merge')),
-        TextButton(onPressed: () => Navigator.pop(dialog, 'mine'), child: const Text('Keep Mine')),
-        TextButton(onPressed: () => Navigator.pop(dialog, 'theirs'), child: const Text("Take Drive's")),
-      ],
+    builder: (dialog) => answer.deletes > 0
+        ? _deletesDialog(dialog, name, answer)
+        : AlertDialog(
+            title: Text('Sync $name'),
+            content: Text(
+              '${answer.text}\n\n'
+              '${answer.canMerge ? 'Merge both: all moves and notes of both copies in one book.\n' : ''}'
+              "Keep mine: this device's book replaces the one on Google Drive.\n"
+              "Take Drive's: the book on Google Drive replaces this device's.",
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Skip')),
+              if (answer.canMerge)
+                TextButton(onPressed: () => Navigator.pop(dialog, 'merge'), child: const Text('Merge')),
+              TextButton(onPressed: () => Navigator.pop(dialog, 'mine'), child: const Text('Keep Mine')),
+              TextButton(onPressed: () => Navigator.pop(dialog, 'theirs'), child: const Text("Take Drive's")),
+            ],
+          ),
+  );
+
+  /// The sync would delete unusually many moves on Drive.
+  Widget _deletesDialog(BuildContext dialog, String name, SyncAnswer answer) => AlertDialog(
+    icon: const Icon(Icons.warning_amber),
+    title: Text('Sync $name'),
+    content: Text(
+      '${answer.text}\n\n'
+      'Keep them: the moves come back into the book here.\n'
+      'Delete everywhere: they are deleted on Google Drive and on all your devices.',
     ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Skip')),
+      TextButton(onPressed: () => Navigator.pop(dialog, 'delete'), child: const Text('Delete Everywhere')),
+      TextButton(onPressed: () => Navigator.pop(dialog, 'keep'), child: const Text('Keep Them')),
+    ],
   );
 
   /// The token for the bridge's calls and its kind ("access" from Play
@@ -930,7 +960,8 @@ class _HomePageState extends State<HomePage> {
   /// book of its side, with its notes. [offered]: not asked for, so nothing
   /// is said if there are no books on Drive.
   Future<void> _openFromDrive({bool offered = false}) async {
-    if (_syncState == _SyncState.syncing) return;
+    await _backgroundSync;
+    if (!mounted || _syncState == _SyncState.syncing) return;
     if (!settings.googleSignedIn && !await _googleDrive()) return;
     if (!mounted) return;
     final access = await _driveAccess();
@@ -1055,7 +1086,8 @@ class _HomePageState extends State<HomePage> {
   /// or messages -- the book button tells the outcome, and a question
   /// about a book waits for a sync by hand.
   Future<void> _syncBooks({bool quiet = false, bool reactivate = true}) async {
-    if (_syncState == _SyncState.syncing) return;
+    await _backgroundSync;
+    if (!mounted || _syncState == _SyncState.syncing) return;
     if (!settings.googleSignedIn && (quiet || !await _googleDrive())) return;
     if (!settings.googleSignedIn || !mounted) return;
     final access = await _driveAccess(quiet: quiet);
@@ -1120,7 +1152,7 @@ class _HomePageState extends State<HomePage> {
           ? _SyncState.unsynced
           : _SyncState.synced;
     });
-    if (_syncState == _SyncState.synced) _syncStamps = _currentStamps();
+    _lastFetch = DateTime.now();
     final active = _activeBook;
     if (reactivate && active != null) await _activate(active); // the book as merged
     if (!mounted || quiet) return;
@@ -1139,24 +1171,95 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// Whether the books changed since the last sync: when the White and
-  /// Black books and their notes were last written.
-  String _currentStamps() => [
+  /// The files of the books that are synced.
+  List<String> get _syncedPaths => [
     for (final side in BookSide.values)
-      if (_hasBook(side))
-        for (final path in [settings.bookPath(side)!, _notesPath(settings.bookPath(side)!)])
-          io.File(path).existsSync() ? io.File(path).lastModifiedSync().microsecondsSinceEpoch : 0,
-  ].join(',');
+      if (_hasBook(side)) settings.bookPath(side)!,
+  ];
 
-  /// The notes file of a book file (as otb_core.notes_path).
-  static String _notesPath(String bookPath) =>
-      '${bookPath.toLowerCase().endsWith('.bin') ? bookPath.substring(0, bookPath.length - 4) : bookPath}.notes.json';
-
-  /// Synced: becomes unsynced once a book or its notes change.
-  void _checkSynced() {
-    if (_syncState == _SyncState.synced && _currentStamps() != _syncStamps && mounted) {
-      setState(() => _syncState = _SyncState.unsynced);
+  /// Every few seconds: tells whether the books are synced, and syncs what
+  /// changed when it is time (otb_sync.AutoSync), or at once ([leaving]).
+  Future<void> _checkSynced({bool leaving = false}) async {
+    if (!settings.googleSignedIn || _syncState == null || _syncState == _SyncState.syncing) return;
+    if (_opening || (_syncChecking && !leaving)) return;
+    _syncChecking = true;
+    try {
+      // Python works through the calls in order: a note just saved is in the file by now
+      final (:unsynced, :send, :due) = await CoreBridge.syncCheck(_syncedPaths);
+      if (!mounted || _syncState == _SyncState.syncing) return;
+      if (_syncState == _SyncState.synced && unsynced.isNotEmpty) setState(() => _syncState = _SyncState.unsynced);
+      final now = leaving ? send : due;
+      if (now.isNotEmpty) await _syncInBackground(now);
+    } catch (error) {
+      Diagnostics.log('Sync check: $error');
+    } finally {
+      _syncChecking = false;
     }
+  }
+
+  /// Syncs the books at [paths] while the user goes on: nothing is locked,
+  /// a training goes on, and changes made meanwhile are kept (see
+  /// otb_sync). A question about a book waits for a sync by hand.
+  Future<void> _syncInBackground(List<String> paths) {
+    if (!settings.googleSignedIn || paths.isEmpty || _opening || _syncState == _SyncState.syncing) {
+      return Future.value();
+    }
+    setState(() => _syncState = _SyncState.syncing);
+    return _backgroundSync = _runBackgroundSync(paths).whenComplete(() => _backgroundSync = null);
+  }
+
+  Future<void> _runBackgroundSync(List<String> paths) async {
+    var offline = false;
+    var failed = false;
+    try {
+      final access = await _driveAccess(quiet: true);
+      if (access == null) {
+        failed = true;
+        await CoreBridge.syncFailed();
+      } else {
+        final (token, kind) = access;
+        final stateDir = '${(await getApplicationSupportDirectory()).path}/sync';
+        for (final side in BookSide.values) {
+          final path = settings.bookPath(side);
+          if (path == null || !paths.contains(path)) continue;
+          final name = settings.bookName(side) ?? '${side.name}.bin';
+          final answer = await CoreBridge.syncBook(token, kind, stateDir, path, name);
+          Diagnostics.log('Synced by itself: ${answer.status}');
+          failed |= answer.status != 'ok';
+          offline |= answer.status == 'offline';
+          if (answer.status == 'signed_out') await _accessWithdrawn(token, kind);
+          if (offline || !settings.googleSignedIn) break;
+        }
+      }
+      if (!failed && paths.length == _syncedPaths.length) _lastFetch = DateTime.now();
+      final edited = (await CoreBridge.syncCheck(_syncedPaths)).unsynced.isNotEmpty; // meanwhile
+      if (await CoreBridge.refreshBook() && mounted) _showRefreshedBook();
+      failed |= edited;
+    } catch (error) {
+      Diagnostics.log('Sync: $error');
+      failed = true;
+    }
+    if (!mounted) return;
+    setState(
+      () => _syncState = !settings.googleSignedIn
+          ? null
+          : offline
+          ? _SyncState.offline
+          : failed
+          ? _SyncState.unsynced
+          : _SyncState.synced,
+    );
+  }
+
+  /// The open book was changed by a sync: its moves, star and note in the
+  /// position on the board are shown anew; the line and a training stay.
+  void _showRefreshedBook() {
+    if (!_noteFocus.hasFocus) {
+      _flushNote();
+      _noteLine = null; // load its text afresh
+    }
+    _loadBookMoves();
+    _loadStar();
   }
 
   /// Reset Training Progress: after asking, every move's mastery in the open

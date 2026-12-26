@@ -105,7 +105,13 @@ class SignInCode {
 /// The answer of a book's sync: [status] "ok" (text: what happened),
 /// "decide" (text: why the user has to choose), "signed_out" or "error".
 class SyncAnswer {
-  const SyncAnswer({required this.status, required this.text, this.canMerge = false, this.empty = false});
+  const SyncAnswer({
+    required this.status,
+    required this.text,
+    this.canMerge = false,
+    this.empty = false,
+    this.deletes = 0,
+  });
 
   final String status;
   final String text;
@@ -113,6 +119,10 @@ class SyncAnswer {
 
   /// "decide": the device's book has no moves, the one on Drive has.
   final bool empty;
+
+  /// "decide": the sync would delete this many moves on Drive; the answers
+  /// are then "keep" and "delete".
+  final int deletes;
 }
 
 /// A book on Google Drive. [side]: "White", "Black" or null (either).
@@ -225,8 +235,25 @@ class CoreBridge {
       text: json['text'] as String? ?? json['reason'] as String? ?? '',
       canMerge: json['can_merge'] as bool? ?? false,
       empty: json['empty'] as bool? ?? false,
+      deletes: json['deletes'] as int? ?? 0,
     );
   }
+
+  /// Which of the book files at [paths] changed since their last sync
+  /// (unsynced), which of them can be sent without asking the user (send),
+  /// and which it is time to sync now (due).
+  static Future<({List<String> unsynced, List<String> send, List<String> due})> syncCheck(List<String> paths) async {
+    final json = await _call('sync_check', [jsonEncode(paths)]);
+    List<String> list(String key) => (json[key] as List).cast<String>();
+    return (unsynced: list('unsynced'), send: list('send'), due: list('due'));
+  }
+
+  /// A sync could not even start: [syncCheck] waits a minute.
+  static Future<void> syncFailed() => _call('sync_failed', []);
+
+  /// Takes what a sync in the background brought into the open book;
+  /// whether there was anything.
+  static Future<bool> refreshBook() async => (await _call('refresh_book', []))['changed'] as bool;
 
   /// The books on Google Drive, the last changed first; null with an answer
   /// that tells the problem. [token], [kind]: as for [syncBook].

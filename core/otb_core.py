@@ -22,12 +22,14 @@ shared by the desktop app (otb.py) and other front ends."""
 from __future__ import annotations
 
 import datetime
+import functools
 import json
 import os
 import random
 import re
 import struct
 import tempfile
+import threading
 import zipfile
 from collections import deque
 from dataclasses import dataclass
@@ -494,7 +496,23 @@ class OpeningNames:
 START_KEY = chess.polyglot.zobrist_hash(chess.Board())
 
 
-def _stamps(path: str) -> tuple:
+# Held while a book's files are read and written again: a sync in the
+# background (otb_sync, another thread) and a move played meanwhile must not
+# put back each other's old copy.
+FILE_LOCK = threading.RLock()
+
+
+def _locked(change):
+    """A Book method that changes the files: holds FILE_LOCK from reading
+    what changed there (take_outside_changes) to writing."""
+    @functools.wraps(change)
+    def locked(*args, **kwargs):
+        with FILE_LOCK:
+            return change(*args, **kwargs)
+    return locked
+
+
+def file_stamps(path: str) -> tuple:
     """What tells a written book or notes file from the one before (OTB
     writes a new file each time, so its inode changes too); None: missing."""
     stamps = []
@@ -530,7 +548,7 @@ class Book:
     def open(cls, path: str, report=None) -> Book:
         """Loads the book file (a missing file is an empty book).
         report(fraction_done) is called now and then while it is prepared."""
-        stamp = _stamps(path)  # before reading: a write meanwhile is noticed later
+        stamp = file_stamps(path)  # before reading: a write meanwhile is noticed later
         entries, color, book_id = read_book_file(path)
         book = cls(path, entries, color, book_id)
         book._load_notes()
@@ -549,6 +567,7 @@ class Book:
             pass
         return cls(path, [], color)
 
+    @_locked
     def save(self) -> None:
         save_book(self.path, self.entries, self.color, self.book_id)
         self._stamp = self._file_stamp()
@@ -558,7 +577,7 @@ class Book:
     # so it goes into the file as it is now and never puts an old copy back.
 
     def _file_stamp(self) -> tuple:
-        return _stamps(self.path)
+        return file_stamps(self.path)
 
     def changed_outside(self) -> bool:
         """Whether another program has written the book or its notes since
@@ -566,6 +585,7 @@ class Book:
         stamp = self._file_stamp()
         return stamp != self._stamp and stamp[0] is not None
 
+    @_locked
     def take_outside_changes(self) -> bool:
         """Reads the files again if another program changed them; True if
         so. Entries that are still in the book stay the same objects, so
@@ -597,6 +617,7 @@ class Book:
         self._stamp = self._file_stamp()
         return True
 
+    @_locked
     def set_color(self, color: str) -> None:
         """Writes the color marker; the book keeps its old color if writing fails."""
         self.take_outside_changes()
@@ -640,6 +661,7 @@ class Book:
         note = self.notes.get(chess.polyglot.zobrist_hash(board))
         return note.get(kind) if note is not None else ""
 
+    @_locked
     def set_note(self, board: chess.Board, text: str, kind: str = "text") -> None:
         """Writes the note ("text") or the training hint ("hint") on the
         position; "" removes it. The book gets its ID first if it has none.
@@ -892,6 +914,7 @@ class Book:
 
     # --- changing ------------------------------------------------------
 
+    @_locked
     def add_played_move(self, board_before: chess.Board, move: chess.Move) -> None:
         """Build mode, a move played on the board: add_move, and before it
         every move of the line leading there that is not in the book yet
@@ -905,6 +928,7 @@ class Book:
             position.push(earlier)
         self.add_move(board_before, move)
 
+    @_locked
     def add_move(
         self,
         board_before: chess.Board,
@@ -949,6 +973,7 @@ class Book:
         if save and not self._patch(existing or entry, existing is None, records_before):
             self.save()
 
+    @_locked
     def set_weight(self, entry: BookEntry, weight: int) -> None:
         self.take_outside_changes()
         entry.weight = weight
@@ -959,6 +984,7 @@ class Book:
     def mastery(self, entry: BookEntry, today: int | None = None) -> int:
         return mastery_of(entry.learn, mastery_day() if today is None else today)
 
+    @_locked
     def record_training(
         self, board: chess.Board, move: chess.Move | None, result: str, today: int | None = None
     ) -> None:
@@ -980,6 +1006,7 @@ class Book:
                 self.save()
                 break  # save wrote every entry, including the others
 
+    @_locked
     def reset_mastery(self) -> int:
         """Erases all training progress: every move's mastery back to 0.
         Only OTB's mastery data is cleared; other programs' learn data stays.
@@ -998,6 +1025,7 @@ class Book:
     def is_starred(self, entry: BookEntry) -> bool:
         return is_starred(entry.learn)
 
+    @_locked
     def set_starred(self, entry: BookEntry, starred: bool) -> None:
         """Stars the move or takes its star away; written to the file at once.
         Keeps the move's mastery (another program's learn data is replaced)."""
@@ -1157,6 +1185,7 @@ class Book:
         lost = before - after
         return [entry] + [e for e in self.entries if e.key in lost]
 
+    @_locked
     def delete(self, doomed: list[BookEntry]) -> None:
         self.take_outside_changes()
         doomed_ids = {id(e) for e in doomed}  # list.remove per entry would be quadratic
@@ -1165,6 +1194,7 @@ class Book:
         self._transposition_cache = None
         self.save()
 
+    @_locked
     def import_pgn(
         self, pgn_path: str, report=None, players: set[str] | None = None, color: str = "Both"
     ) -> tuple[int, int, int] | None:

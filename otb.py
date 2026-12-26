@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 import chess
 import chess.engine
@@ -39,6 +40,7 @@ import chess.svg
 # Packaged builds put otb_core.py next to otb.py instead; both work.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "core"))
 from otb_sync import (  # noqa: E402
+    AutoSync,
     Decision,
     GoogleDrive,
     NotSignedIn,
@@ -63,7 +65,6 @@ from otb_core import (  # noqa: E402
     BookEntry,
     TrainingSession,
     decode_move,
-    notes_path,
     parse_book,
     read_package,
     scan_pgn_players,
@@ -511,8 +512,9 @@ STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
 STAR_OUTLINE_COLOR = QColor("#b07800")
 STAR_FLASH_MS = 1400
 STAR_FIELD_RADIUS = 0.5  # the mode field's star, in text heights
-RIGHT_COLOR = QColor("#22ad38")
-SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync  # train mode: a right move's tick
+EXIT_SYNC_S = 10  # closing OTB: how long sending the last changes may take, the window is gone already
+SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync
+RIGHT_COLOR = QColor("#22ad38")  # train mode: a right move's tick
 WRONG_COLOR = QColor("#e05555")  # train mode: a wrong move's cross
 
 
@@ -1994,9 +1996,9 @@ class SyncJob(QObject):
     """Syncs books with Google Drive in a background thread (run), one after
     the other. done(outcome): {"lines": what happened, "problems": errors,
     "signed_out": the access was withdrawn, "offline": Google can't be
-    reached, and when the user has to decide
-    about a book: "decide" (the Decision) and "index" (where in books to go
-    on)}. decision: the user's answer for the first book."""
+    reached, "synced": (path, SyncResult.stamp) of each book done, and when
+    the user has to decide about a book: "decide" (the Decision) and "index"
+    (where in books to go on)}. decision: the user's answer for the first book."""
 
     progress = pyqtSignal(str)
     done = pyqtSignal(object)
@@ -2008,7 +2010,7 @@ class SyncJob(QObject):
         self.decision = decision
 
     def run(self):
-        lines, problems, signed_out, offline = [], [], False, False
+        lines, problems, synced, signed_out, offline = [], [], [], False, False
         try:
             drive = GoogleDrive(self.token)
             self.progress.emit("Connecting to Google Drive…")
@@ -2017,9 +2019,12 @@ class SyncJob(QObject):
             for index, (path, name) in enumerate(self.books):
                 self.progress.emit(f"Syncing {name}…")
                 try:
-                    lines.append(sync_book(drive, state, path, name, self.decision if index == 0 else None).describe())
+                    result = sync_book(drive, state, path, name, self.decision if index == 0 else None)
+                    lines.append(result.describe())
+                    synced.append((path, result.stamp))
                 except Decision as question:
-                    self.done.emit({"lines": lines, "problems": problems, "decide": question, "index": index})
+                    self.done.emit({"lines": lines, "problems": problems, "synced": synced,
+                                    "decide": question, "index": index})
                     return
                 except NotSignedIn:
                     raise
@@ -2039,7 +2044,8 @@ class SyncJob(QObject):
             problems.append(str(error))
         except Exception as error:  # noqa: BLE001 -- reported, never a silent dead thread
             problems.append(f"Sync failed: {error}")
-        self.done.emit({"lines": lines, "problems": problems, "signed_out": signed_out, "offline": offline})
+        self.done.emit({"lines": lines, "problems": problems, "synced": synced,
+                        "signed_out": signed_out, "offline": offline})
 
 
 class DriveJob(QObject):
@@ -3204,7 +3210,10 @@ class MainWindow(QMainWindow):
         self.sync_label.clicked.connect(self._sync_books)
         self.sync_label.hide()
         self._sync_state: str | None = None
-        self._sync_stamps: dict = {}
+        self._auto_sync = AutoSync()  # when to sync by itself, see _check_synced
+        self._sync_background = False  # the sync going on doesn't lock the window
+        self._after_sync = None  # what the user asked for during such a sync
+        self._sync_thread: threading.Thread | None = None
         self._sync_watch = QTimer(self)  # a book or its notes changed since the sync: unsynced
         self._sync_watch.timeout.connect(self._check_synced)
         self._sync_watch.start(SYNC_WATCH_MS)
@@ -3653,6 +3662,8 @@ class MainWindow(QMainWindow):
         becomes the book of its side here. offered: not asked for, so
         nothing is said if there are no books on Drive."""
         if self._sync_state == "syncing":
+            if self._sync_background:
+                self._after_sync = lambda: self._open_from_drive(offered)
             return
         if not self._google_token() and not self._google_drive_dialog():
             return
@@ -3724,7 +3735,10 @@ class MainWindow(QMainWindow):
 
     def _ask_sync_decision(self, decision: Decision) -> str | None:
         """The device's book and the server's are not known to be the same
-        book: the user chooses. None: skip this book."""
+        book, or many moves would be deleted: the user chooses. None: skip
+        this book."""
+        if decision.deletes:
+            return self._ask_sync_deletes(decision)
         box = QMessageBox(self)
         box.setWindowTitle("Sync Books")
         box.setIcon(QMessageBox.Icon.Question)
@@ -3755,14 +3769,25 @@ class MainWindow(QMainWindow):
                 return None
         return choice
 
-    def _sync_stamps_now(self) -> dict:
-        """When the White and Black books and their notes last changed."""
-        stamps = {}
-        for path in map(self._book_slot, ("White", "Black")):
-            if path:
-                stamps[path] = tuple(os.path.getmtime(p) if os.path.exists(p) else None
-                                     for p in (path, notes_path(path)))
-        return stamps
+    def _ask_sync_deletes(self, decision: Decision) -> str | None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Sync Books")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(decision.reason)
+        box.setInformativeText(
+            "Keep them: the moves come back into the book here.\n"
+            "Delete everywhere: they are deleted on Google Drive and on all your devices.")
+        keep = box.addButton("Keep Them", QMessageBox.ButtonRole.AcceptRole)
+        delete = box.addButton("Delete Everywhere", QMessageBox.ButtonRole.DestructiveRole)
+        skip = box.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(skip)
+        box.exec()
+        return {keep: "keep", delete: "delete"}.get(box.clickedButton())
+
+    def _synced_books(self) -> list[str]:
+        """The books Sync Books syncs: the White and the Black one."""
+        return [path for path in map(self._book_slot, ("White", "Black")) if path]
 
     def _set_sync_state(self, state: str | None, tip: str = ""):
         """The status bar's sync word: "syncing", "synced", "unsynced",
@@ -3795,9 +3820,70 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def _check_synced(self):
+        """Every few seconds: tells whether the books are synced, and syncs
+        what changed when it is time (see AutoSync)."""
         self._watch_book()
-        if self._sync_state == "synced" and self._sync_stamps_now() != self._sync_stamps:
-            self._set_sync_state("unsynced", "Changed since the last sync; click to sync")
+        if self._sync_state in (None, "syncing") or not self._google_token():
+            return
+        books = self._synced_books()
+        if self._sync_state == "synced" and self._auto_sync.unsynced(books):
+            self._set_sync_state("unsynced", "Changed since the last sync; click to sync now")
+        due = self._auto_sync.due(books)
+        if due and QApplication.activeModalWidget() is None:
+            self._sync_in_background(due)
+
+    def _sync_in_background(self, paths: list[str]):
+        """Syncs these books while the user goes on working: nothing is
+        locked, and changes made meanwhile are kept (see otb_sync). A
+        question about a book waits for a sync by hand."""
+        self._flush_note()
+        self._sync_quiet = self._sync_background = True
+        self._sync_lines, self._sync_problems = [], []
+        self._set_sync_state("syncing")
+        self._start_sync_job(SyncJob(self._google_token(), self._sync_state_dir(),
+                                     [(path, os.path.basename(path)) for path in paths]))
+
+    def _background_sync_done(self, outcome: dict):
+        self._sync_background = False
+        if outcome.get("signed_out"):
+            _settings().setValue("google_refresh_token", "")  # sign in again next time
+        self._show_sync_outcome(outcome)
+        self._watch_book()  # what came from the other devices
+        then, self._after_sync = self._after_sync, None
+        if then is not None:
+            then()
+
+    def _show_sync_outcome(self, outcome: dict):
+        """The status bar's word after a sync."""
+        if not self._google_token():  # withdrawn, or signed out meanwhile
+            self._set_sync_state(None)
+        elif outcome.get("offline"):
+            self._set_sync_state("offline", "\n".join(self._sync_problems))
+        elif self._sync_problems or self._auto_sync.unsynced(self._synced_books()):
+            self._set_sync_state("unsynced", "\n".join(self._sync_problems))
+        else:
+            self._set_sync_state("synced")
+
+    def sync_on_exit(self) -> bool:
+        """After the window closed: sends what changed since the last sync,
+        for EXIT_SYNC_S at most (the rest goes at the next start). False if
+        a sync is still at work then."""
+        end = time.monotonic() + EXIT_SYNC_S
+        if self._sync_thread is not None:
+            self._sync_thread.join(EXIT_SYNC_S)
+            if self._sync_thread.is_alive():
+                return False
+        if self._sync_state in (None, "offline") or not self._google_token():
+            return True
+        books = self._auto_sync.to_send(self._synced_books())
+        if not books:
+            return True
+        job = SyncJob(self._google_token(), self._sync_state_dir(), [(p, os.path.basename(p)) for p in books])
+        thread = threading.Thread(target=job.run, daemon=True)
+        thread.start()
+        thread.join(max(0.0, end - time.monotonic()))
+        self._sync_job = job  # kept while the thread may use it
+        return not thread.is_alive()
 
     def _sync_books(self, quiet: bool = False):
         """Syncs the White and the Black book with Google Drive in a
@@ -3807,6 +3893,8 @@ class MainWindow(QMainWindow):
         dialogs; the window is locked meanwhile, and the status bar tells
         the outcome (a question about a book waits for a sync by hand)."""
         if self._sync_state == "syncing":
+            if self._sync_background and not quiet:
+                self._after_sync = self._sync_books  # by hand: with its questions and messages
             return
         if not self._google_token():
             if quiet or not self._google_drive_dialog():
@@ -3816,7 +3904,7 @@ class MainWindow(QMainWindow):
                 self._open_from_drive(offered=True)
                 return
         self._flush_note()  # the note being written goes along
-        books = [(path, os.path.basename(path)) for path in map(self._book_slot, ("White", "Black")) if path]
+        books = [(path, os.path.basename(path)) for path in self._synced_books()]
         if not books:
             if not quiet:
                 self.status_label.setText("No books to sync")
@@ -3845,24 +3933,32 @@ class MainWindow(QMainWindow):
 
     def _start_sync_job(self, job: "SyncJob"):
         self._sync_job = job  # kept: its signals must outlive the thread's start
-        job.progress.connect(self._sync_dialog.setLabelText)
+        if not self._sync_background:
+            job.progress.connect(self._sync_dialog.setLabelText)
         job.done.connect(self._sync_job_done)
-        threading.Thread(target=job.run, daemon=True).start()
+        self._sync_thread = threading.Thread(target=job.run, daemon=True)
+        self._sync_thread.start()
 
     def _sync_job_done(self, outcome: dict):
         self._sync_lines += outcome["lines"]
         self._sync_problems += outcome["problems"]
+        for path, stamp in outcome["synced"]:
+            self._auto_sync.done(path, stamp)
+        if outcome["problems"]:
+            self._auto_sync.failed(bool(outcome.get("offline")))
         question = outcome.get("decide")
         if question is not None:  # the user decides, then the sync goes on from that book
             job = self._sync_job
             remaining = job.books[outcome["index"]:]
             if self._sync_quiet:  # asked when syncing by hand
                 choice = None
+                self._auto_sync.asking(remaining[0][0])
                 self._sync_problems.append(f"{question.reason} Click to sync and choose.")
             else:
                 self._sync_dialog.hide()
                 choice = self._ask_sync_decision(question)
                 if choice is None:
+                    self._auto_sync.asking(remaining[0][0])
                     self._sync_lines.append(f"{remaining[0][1]}: skipped")
             if choice is None:
                 remaining = remaining[1:]
@@ -3871,6 +3967,9 @@ class MainWindow(QMainWindow):
                     self._sync_dialog.show()
                 self._start_sync_job(SyncJob(job.token, job.state_dir, remaining, choice))
                 return
+        if self._sync_background:
+            self._background_sync_done(outcome)
+            return
         self._sync_dialog.close()
         self.centralWidget().setEnabled(True)
         self.menuBar().setEnabled(True)
@@ -3882,16 +3981,7 @@ class MainWindow(QMainWindow):
             self.refresh()
         if self._sync_training:
             self._start_training()
-        skipped = any(line.endswith(": skipped") for line in self._sync_lines)
-        if outcome.get("offline"):
-            self._set_sync_state("offline", "\n".join(self._sync_problems))
-        elif outcome.get("signed_out"):
-            self._set_sync_state(None)
-        elif self._sync_problems or skipped:
-            self._set_sync_state("unsynced", "\n".join(self._sync_problems) or "A book was skipped")
-        else:
-            self._sync_stamps = self._sync_stamps_now()
-            self._set_sync_state("synced")
+        self._show_sync_outcome(outcome)
         if self._sync_problems and not self._sync_quiet:
             QMessageBox.warning(self, "Sync Books", "\n".join(self._sync_lines + self._sync_problems))
 
@@ -4851,7 +4941,11 @@ def main():
     _migrate_old_settings()
     window = MainWindow(book_path)
     window.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    if not window.sync_on_exit():
+        _settings().sync()
+        os._exit(code)  # Google doesn't answer: not waited for (files are written whole or not at all)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

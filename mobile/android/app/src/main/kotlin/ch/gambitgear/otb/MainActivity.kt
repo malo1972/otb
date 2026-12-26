@@ -36,6 +36,9 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     // One worker thread: the Python book is not shared between threads.
     private val worker = Executors.newSingleThreadExecutor()
+    // Syncing waits for Google, so it has a thread of its own: the board goes
+    // on meanwhile. It works on the book files only (locked in otb_core).
+    private val syncWorker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     // The Flutter call waiting for the answer of Google's sign-in sheet.
     private var authorizing: MethodChannel.Result? = null
@@ -79,7 +82,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "otb/core")
             .setMethodCallHandler { call, result ->
                 val args = (call.arguments as? List<*>)?.toTypedArray() ?: emptyArray()
-                worker.execute {
+                (if (call.method == "sync_book") syncWorker else worker).execute {
                     try {
                         val bridge = Python.getInstance().getModule("otb_bridge")
                         val answer = bridge.callAttr(call.method, *args).toString()

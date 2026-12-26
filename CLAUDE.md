@@ -29,6 +29,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
   Sync Books paragraph, and pinned down by `tests/test_sync.py`
   (`MergeTest`, `DeletedLineTest`, …). When a merge rule changes, update
   all three.
+  `AutoSync` decides for both apps when to sync by itself; such a sync runs
+  while the user works (`FILE_LOCK` in the core, `_write_local`), pinned down
+  by `tests/test_auto_sync.py`.
 - `data/openings.tsv` – opening names (ECO, name, position) from Lichess'
   chess-openings (CC0), read by `OpeningNames` in the core; the Android
   build packs it next to the Python bridge (Chaquopy source dir)
