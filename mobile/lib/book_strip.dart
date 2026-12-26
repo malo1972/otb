@@ -29,6 +29,9 @@ const _movePadding = _frameMargin + 1;
 
 const _settle = Duration(milliseconds: 150);
 
+/// Gold, as the desktop's star (the big star of train mode, Train Star's mark).
+const starColor = Color(0xFFFFC31F);
+
 class BookStrip extends StatefulWidget {
   const BookStrip({
     super.key,
@@ -180,6 +183,7 @@ class _BookStripState extends State<BookStrip> {
       height: widget.height,
       child: Stack(
         alignment: Alignment.center,
+        clipBehavior: Clip.none, // the glow of a starred move's frame reaches past the strip
         children: [
           LayoutBuilder(
             builder: (context, constraints) => NotificationListener<ScrollNotification>(
@@ -201,18 +205,22 @@ class _BookStripState extends State<BookStrip> {
                           onLongPress: widget.onLongPress == null ? null : () => widget.onLongPress!(widget.moves[i]),
                           child: SizedBox(
                             height: widget.height,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: _movePadding),
-                              child: Center(
-                                child: _MoveText(
-                                  key: _moveKeys[i],
-                                  move: widget.moves[i],
-                                  fontSize: widget.fontSize,
-                                  // only the move in the window is lime and bold
-                                  current: i == _current,
-                                  showMastery: widget.showMastery,
+                            child: Stack(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: _movePadding),
+                                  child: Center(
+                                    child: _MoveText(
+                                      key: _moveKeys[i],
+                                      move: widget.moves[i],
+                                      fontSize: widget.fontSize,
+                                      // only the move in the window is lime and bold
+                                      current: i == _current,
+                                      showMastery: widget.showMastery,
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
                         ),
@@ -225,12 +233,17 @@ class _BookStripState extends State<BookStrip> {
           // the window: fixed in the middle, as wide as the move in it
           if (window != null)
             IgnorePointer(
-              child: Container(
-                width: window.width,
-                height: widget.frameHeight,
-                decoration: BoxDecoration(
-                  border: Border.all(color: lime, width: 2),
-                  borderRadius: BorderRadius.circular(10),
+              child: CustomPaint(
+                // a starred move in the window: its frame glows (along the
+                // frame only, not behind the move)
+                painter: _current < widget.moves.length && widget.moves[_current].starred ? _FrameGlow(lime) : null,
+                child: Container(
+                  width: window.width,
+                  height: widget.frameHeight,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: lime, width: 2),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
             ),
@@ -321,4 +334,30 @@ class _MasteryBar extends StatelessWidget {
             child: const ColoredBox(color: _known),
           ),
   );
+}
+
+/// A glow along a rounded frame, as wide as the window's frame.
+class _FrameGlow extends CustomPainter {
+  const _FrameGlow(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final frame = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(10));
+    // a wide halo, a bright glow along the frame, the frame itself brighter
+    for (final (width, blur, alpha) in const [(18.0, 16.0, 0.9), (9.0, 6.0, 1.0), (4.0, 1.5, 1.0)]) {
+      canvas.drawRRect(
+        frame,
+        Paint()
+          ..color = color.withValues(alpha: alpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_FrameGlow old) => old.color != color;
 }

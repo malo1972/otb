@@ -56,6 +56,15 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\sf\stockfish\Copying.txt" engines\Stockfish-COPYING.txt
           Copy-Item "$env:RUNNER_TEMP\sf\stockfish\AUTHORS" engines\Stockfish-AUTHORS.txt
 
+      - name: Add the Google client secret (Sync Books)
+        # repository secret GOOGLE_DESKTOP_SECRET; see core/otb_sync.py
+        shell: pwsh
+        env:
+          GOOGLE_DESKTOP_SECRET: ${{ secrets.GOOGLE_DESKTOP_SECRET }}
+        run: |
+          if (-not $env:GOOGLE_DESKTOP_SECRET) { throw "The repository secret GOOGLE_DESKTOP_SECRET is not set" }
+          @{ desktop = $env:GOOGLE_DESKTOP_SECRET.Trim() } | ConvertTo-Json | Set-Content google_secrets.json -Encoding utf8NoBOM
+
       - name: Build OTB.exe (PyInstaller)
         # --onedir (default) starts faster and triggers far fewer antivirus
         # false positives than --onefile; the installer hides the folder.
@@ -67,6 +76,7 @@ jobs:
           --icon "${{ github.workspace }}/packaging/otb.ico"
           --add-data "${{ github.workspace }}/otb_icon.png:."
           --add-data "${{ github.workspace }}/data/openings.tsv:data"
+          --add-data "${{ github.workspace }}/google_secrets.json:."
           --add-data "${{ github.workspace }}/engines:engines"
           --distpath dist --workpath build --specpath build
 

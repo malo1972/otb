@@ -37,6 +37,17 @@ import chess.svg
 # The book logic lives in core/otb_core.py, shared with the mobile app.
 # Packaged builds put otb_core.py next to otb.py instead; both work.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "core"))
+from otb_sync import (  # noqa: E402
+    Decision,
+    GoogleDrive,
+    NotSignedIn,
+    Offline,
+    SyncError,
+    SyncState,
+    browser_sign_in,
+    sign_out,
+    sync_book,
+)
 from otb_core import (  # noqa: E402
     BOOK_COLOR_PREFIXES,
     BOOK_COLORS,
@@ -47,6 +58,7 @@ from otb_core import (  # noqa: E402
     BookEntry,
     TrainingSession,
     decode_move,
+    notes_path,
     read_package,
     scan_pgn_players,
     unpack_package,
@@ -86,6 +98,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QRadialGradient,
     QShortcut,
     QTransform,
     QImage,
@@ -422,6 +435,21 @@ ICON_PATHS = {
 _icon_path_cache: dict[str, QPainterPath] = {}
 
 
+def _star_path(center: QPointF, radius: float) -> QPainterPath:
+    """A five-pointed star, point up."""
+    path = QPainterPath()
+    for i in range(10):
+        r = radius if i % 2 == 0 else radius * 0.45
+        angle = math.radians(-90 + i * 36)
+        point = QPointF(center.x() + r * math.cos(angle), center.y() + r * math.sin(angle))
+        if i == 0:
+            path.moveTo(point)
+        else:
+            path.lineTo(point)
+    path.closeSubpath()
+    return path
+
+
 def _icon_path(name: str) -> QPainterPath:
     """ICON_PATHS[name] as a path in the 24 x 24 box."""
     path = _icon_path_cache.get(name)
@@ -462,14 +490,22 @@ def _material_icon(name: str, color: QColor, size: int = 24) -> QIcon:
     return QIcon(pixmap)
 
 
-# The three modes, as in the Android app: menu text, symbol, description,
-# and the text color on a dark and on a light window background.
+# The modes, as in the Android app (Train Star: desktop only so far): menu
+# text, symbol, description, and the text color on a dark and on a light
+# window background.
 MODES = {
     "VIEW": ("View", "view", "Explore the book, moves are not saved", "#8da7b1", "#4f6e7a"),
     "BUILD": ("Build", "build", "Every move you play is saved to the book", "#e06060", "#b83232"),
     "TRAIN": ("Train", "train", "Play your book moves from memory", "#8cc060", "#3f7f1e"),
+    "STAR": ("Train", "train", "Train only your star lines", "#8cc060", "#3f7f1e"),  # + a star
 }
-RIGHT_COLOR = QColor("#5cc05c")  # train mode: a right move's tick
+TRAIN_MODES = ("TRAIN", "STAR")
+STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
+STAR_OUTLINE_COLOR = QColor("#b07800")
+STAR_FLASH_MS = 1400
+STAR_FIELD_RADIUS = 0.5  # the mode field's star, in text heights
+RIGHT_COLOR = QColor("#22ad38")
+SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync  # train mode: a right move's tick
 WRONG_COLOR = QColor("#e05555")  # train mode: a wrong move's cross
 
 
@@ -499,6 +535,7 @@ def _mode_color(mode: str, widget: QWidget) -> QColor:
 BOARD_COLORS = {
     "BUILD": {"square light": "#f6c4c4", "square dark": "#c86a6a"},
     "TRAIN": {"square light": "#dee4de", "square dark": "#8fa48c"},
+    "STAR": {"square light": "#dee4de", "square dark": "#8fa48c"},
     # Lichess' blue-grey board; the previous move is its translucent
     # yellow-green (rgba(155, 199, 0, 0.41)) laid over the square color
     "VIEW": {
@@ -712,6 +749,14 @@ class BoardWidget(QWidget):
         self._animation.valueChanged.connect(self._on_glide_step)
         self._animation.finished.connect(self._end_glide)
 
+        # train mode: a star that flashes over the board when the user finds a star line
+        self._star_flash = QVariantAnimation(self)
+        self._star_flash.setStartValue(0.0)
+        self._star_flash.setEndValue(1.0)
+        self._star_flash.setDuration(STAR_FLASH_MS)
+        self._star_flash.valueChanged.connect(self.update)
+        self._star_flash.finished.connect(self.update)
+
         self._target_marks: dict[int, bool] = {}  # see redraw
         # drawn with the right mouse button: (from square, to square); the
         # same square twice is a circle
@@ -743,6 +788,12 @@ class BoardWidget(QWidget):
     def set_mark(self, mark: tuple[int, bool] | None):
         self.mark = mark
         self.update()
+
+    def flash_star(self):
+        """Train mode: the user found a star line -- a big star pops up over
+        the board and fades away."""
+        self._star_flash.stop()
+        self._star_flash.start()
 
     def flip(self):
         self.orientation = not self.orientation
@@ -868,16 +919,53 @@ class BoardWidget(QWidget):
         badge = side * 0.4
         left = min(rect.right() - side * 0.08 - badge / 2, self.board_rect().right() - badge)
         circle = QRectF(left, rect.top() + side * 0.08 - badge / 2, badge, badge)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
+        # a soft shadow, a little below the circle (as in the Android app)
+        shadow = circle.translated(0, badge * 0.07).adjusted(-badge * 0.1, -badge * 0.1, badge * 0.1, badge * 0.1)
+        glow = QRadialGradient(shadow.center(), shadow.width() / 2)
+        glow.setColorAt(0.0, QColor(0, 0, 0, 115))
+        glow.setColorAt(0.75, QColor(0, 0, 0, 90))
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.setBrush(glow)
+        painter.drawEllipse(shadow)
         painter.setBrush(RIGHT_COLOR if right else WRONG_COLOR)
         painter.drawEllipse(circle)
-        symbol = badge * 0.7
-        _paint_icon(
-            painter,
-            "check" if right else "cross",
-            QRectF(circle.center().x() - symbol / 2, circle.center().y() - symbol / 2, symbol, symbol),
-            QColor("#ffffff"),
-        )
+        # a bold white tick or cross with rounded ends
+        pen = QPen(QColor("#ffffff"), badge * 0.17)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        def at(x: float, y: float) -> QPointF:
+            return QPointF(circle.left() + badge * x, circle.top() + badge * y)
+
+        if right:
+            painter.drawPolyline(at(0.25, 0.52), at(0.43, 0.70), at(0.76, 0.34))
+        else:
+            painter.drawLine(at(0.33, 0.33), at(0.67, 0.67))
+            painter.drawLine(at(0.67, 0.33), at(0.33, 0.67))
+        painter.restore()
+
+    def _paint_star_flash(self, painter: QPainter, t: float):
+        """The star of flash_star at progress t (0-1): it grows quickly to
+        its size, stays, then fades out."""
+        board = self.board_rect()
+        grow = min(1.0, t / 0.25)
+        size = board.width() * 0.45 * (0.5 + 0.5 * (1 - (1 - grow) ** 3))
+        alpha = 1.0 if t < 0.55 else max(0.0, 1 - (t - 0.55) / 0.45)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(alpha)
+        center = board.center()
+        shadow = _star_path(QPointF(center.x(), center.y() + size * 0.04), size / 2)
+        painter.fillPath(shadow, QColor(0, 0, 0, 90))
+        star = _star_path(center, size / 2)
+        painter.fillPath(star, STAR_COLOR)
+        painter.strokePath(star, QPen(STAR_OUTLINE_COLOR, max(1.5, size * 0.025)))
+        painter.restore()
 
     def _paint_user_shapes(self, painter: QPainter):
         side = self.board_rect().width() / 8.0
@@ -1029,6 +1117,8 @@ class BoardWidget(QWidget):
             renderer.render(painter, self._square_rect(file, rank))
         if self.mark is not None:
             self._paint_mark(painter)
+        if self._star_flash.state() == QVariantAnimation.State.Running:
+            self._paint_star_flash(painter, self._star_flash.currentValue() or 0.0)
         if _is_green(self):  # framed as the lists and buttons
             painter.setPen(QPen(FRAME_COLOR, 1.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1339,6 +1429,7 @@ def _draw_transposition_mark(painter, x: float, center_y: float, size: float):
 
 
 MASTERY_ROLE = Qt.ItemDataRole.UserRole + 1  # book list: the move's mastery 0-10, or None
+STAR_ROLE = Qt.ItemDataRole.UserRole + 2  # book list: "own" (a starred move), "line" (on a star line) or None
 MASTERY_COLOR = QColor("#5cc05c")  # as the Android app's mastery bar
 
 
@@ -1377,6 +1468,20 @@ class MoveItemDelegate(QStyledItemDelegate):
         indent_fn = self.list_widget.text_indent_fn
         indent = indent_fn() if indent_fn else 4
         _draw_item_text(painter, opt, index, indent, text)
+        star = index.data(STAR_ROLE)
+        if star is not None:
+            # rightmost in the field: filled for a starred move, an outline
+            # for a move on a star line that starts earlier
+            radius = opt.rect.height() * 0.28
+            center = QPointF(opt.rect.right() - radius - 8, opt.rect.center().y())
+            path = _star_path(center, radius)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            if star == "own":
+                painter.fillPath(path, STAR_COLOR)
+            else:
+                painter.strokePath(path, QPen(STAR_COLOR, 1.6))
+            painter.restore()
         mastery = index.data(MASTERY_ROLE)
         if mastery is not None:
             # how well the user knows the move, as in the Android app: a thin
@@ -1878,6 +1983,198 @@ class BookFolderDialog(QDialog):
             self.path_edit.setText(folder)
 
 
+class SyncJob(QObject):
+    """Syncs books with Google Drive in a background thread (run), one after
+    the other. done(outcome): {"lines": what happened, "problems": errors,
+    "signed_out": the access was withdrawn, "offline": Google can't be
+    reached, and when the user has to decide
+    about a book: "decide" (the Decision) and "index" (where in books to go
+    on)}. decision: the user's answer for the first book."""
+
+    progress = pyqtSignal(str)
+    done = pyqtSignal(object)
+
+    def __init__(self, token: str, state_dir: str, books: list[tuple[str, str]], decision: str | None = None):
+        super().__init__()
+        self.token, self.state_dir = token, state_dir
+        self.books = books
+        self.decision = decision
+
+    def run(self):
+        lines, problems, signed_out, offline = [], [], False, False
+        try:
+            drive = GoogleDrive(self.token)
+            self.progress.emit("Connecting to Google Drive…")
+            drive.check()
+            state = SyncState(self.state_dir)
+            for index, (path, name) in enumerate(self.books):
+                self.progress.emit(f"Syncing {name}…")
+                try:
+                    lines.append(sync_book(drive, state, path, name, self.decision if index == 0 else None).describe())
+                except Decision as question:
+                    self.done.emit({"lines": lines, "problems": problems, "decide": question, "index": index})
+                    return
+                except NotSignedIn:
+                    raise
+                except Offline as error:
+                    problems.append(f"{name}: {error}")
+                    offline = True
+                    break
+                except (SyncError, OSError) as error:
+                    problems.append(f"{name}: {error}")
+        except NotSignedIn as error:
+            problems.append(str(error))
+            signed_out = True
+        except Offline as error:
+            problems.append(str(error))
+            offline = True
+        except SyncError as error:
+            problems.append(str(error))
+        except Exception as error:  # noqa: BLE001 -- reported, never a silent dead thread
+            problems.append(f"Sync failed: {error}")
+        self.done.emit({"lines": lines, "problems": problems, "signed_out": signed_out, "offline": offline})
+
+
+class SignInJob(QObject):
+    """Google's sign-in in a background thread: open_page(url) asks the
+    window to show Google's page in the browser; then done(refresh token)
+    or failed(message)."""
+
+    open_page = pyqtSignal(str)
+    done = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.cancelled = False
+
+    def run(self):
+        try:
+            token = browser_sign_in(self.open_page.emit, lambda: self.cancelled)
+        except SyncError as error:
+            if not self.cancelled:
+                self.failed.emit(str(error))
+            return
+        if not self.cancelled:
+            self.done.emit(token)
+
+
+class GoogleDriveDialog(QDialog):
+    """Sync Books' Google Drive: signed in or not. Signing in opens Google's
+    page in the browser, where the user allows access; the dialog notices."""
+
+    def __init__(self, token: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(" ")
+        self.setMinimumWidth(520)
+        self.token = token
+        self._job: SignInJob | None = None
+        self._url = ""
+
+        heading = QLabel("Google Drive")
+        heading_font = heading.font()
+        heading_font.setBold(True)
+        heading_font.setPointSizeF(heading_font.pointSizeF() * 1.4)
+        heading.setFont(heading_font)
+        caption = QLabel(
+            "<p>Sync Books keeps your White and Black books the same on all your devices.</p>"
+            "<p><b>Your Drive stays private.</b> OTB can't see your files, photos or emails. Google gives it "
+            "one hidden folder, just for your chess books. You can sign out at any time, and your books stay "
+            "on this device.</p>"
+            "<p>Google will ask you to allow access to OTB's own data: that is this folder.</p>"
+        )
+        caption.setWordWrap(True)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.again_button = QPushButton("Open the Page Again")
+        self.again_button.setAutoDefault(False)
+        self.again_button.clicked.connect(self._open_page)
+        self.sign_button = QPushButton()
+        self.sign_button.setAutoDefault(False)
+        self.sign_button.clicked.connect(self._sign_in_or_out)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addWidget(heading)
+        layout.addWidget(caption)
+        layout.addWidget(self.status)
+        layout.addWidget(self.again_button)
+        layout.addWidget(self.sign_button)
+        layout.addWidget(buttons)
+        self._show_state()
+
+    def _show_state(self, message: str = ""):
+        waiting = self._job is not None
+        if message:
+            self.status.setText(message)
+        elif waiting:
+            self.status.setText("Your browser shows Google's page: choose your account and allow OTB access. "
+                                "This window notices when you are done.")
+        elif self.token:
+            self.status.setText("Signed in: your books are synced with your Google Drive.")
+        else:
+            self.status.setText("Not signed in.")
+        self.again_button.setVisible(waiting and bool(self._url))
+        self.sign_button.setText("Cancel" if waiting else ("Sign Out" if self.token else "Sign In with Google"))
+        self._fit_height()
+
+    def _fit_height(self):
+        """As high as the texts need: Qt does not let a window grow by itself
+        when a wrapped text gets longer, it squeezes the lines together."""
+        self.layout().activate()
+        height = self.layout().totalHeightForWidth(self.minimumWidth())
+        self.setMinimumHeight(height)
+        self.resize(self.width(), height)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_height()  # the final fonts are known only now
+
+    def _sign_in_or_out(self):
+        if self._job is not None:
+            self._cancel()
+        elif self.token:
+            sign_out(self.token)
+            self.token = ""
+        else:
+            self._job = SignInJob()
+            self._job.open_page.connect(self._got_page)
+            self._job.done.connect(self._signed_in)
+            self._job.failed.connect(self._failed)
+            threading.Thread(target=self._job.run, daemon=True).start()
+        self._show_state()
+
+    def _got_page(self, url: str):
+        self._url = url
+        self._open_page()
+        self._show_state()
+
+    def _open_page(self):
+        if self._url:
+            QDesktopServices.openUrl(QUrl(self._url))
+
+    def _signed_in(self, token: str):
+        self.token, self._job, self._url = token, None, ""
+        self._show_state()
+        self.raise_()
+        self.activateWindow()
+
+    def _failed(self, message: str):
+        self._job, self._url = None, ""
+        self._show_state(message)
+
+    def _cancel(self):
+        if self._job is not None:
+            self._job.cancelled = True
+        self._job, self._url = None, ""
+
+    def done(self, result):
+        self._cancel()
+        super().done(result)
+
+
 class NewBookDialog(QDialog):
     """Asks for the name and the repertoire color of a new book. The color
     is mandatory and also shows in the file name as a W_, B_ or WB_ prefix.
@@ -2228,6 +2525,17 @@ def _load_opening_names() -> OpeningNames | None:
         return None
 
 
+class ClickableLabel(QLabel):
+    """A label that can be clicked (the status bar's sync word)."""
+
+    clicked = pyqtSignal()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class StatusText(QWidget):
     """The status bar's opening name: one line in the font of the status
     fields (font_of gives it, taken when painting, so it always matches
@@ -2276,12 +2584,14 @@ class StatusField(QAbstractButton):
         self.tint: QColor | None = None  # background; None: the window's text color
         self.bold = False
         self.side: str | None = None  # "White" / "Black": the symbol in that color
+        self.star = False  # a yellow star after the text (Train Star mode)
         self._hover = False
 
     def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
-                    tint: QColor | None = None, bold: bool = False, side: str | None = None):
+                    tint: QColor | None = None, bold: bool = False, side: str | None = None, star: bool = False):
         self.setText(text)
         self.icon_name, self.color, self.tint, self.bold, self.side = icon_name, color, tint, bold, side
+        self.star = star
         self.updateGeometry()
         self.update()
 
@@ -2298,6 +2608,8 @@ class StatusField(QAbstractButton):
         width = pad * 2 + metrics.horizontalAdvance(self.text())
         if self.icon_name:
             width += icon + metrics.height() * 0.4
+        if self.star:
+            width += metrics.height() * (0.35 + 2 * STAR_FIELD_RADIUS)
         return QSize(math.ceil(width), math.ceil(metrics.height() * 2.0))
 
     def enterEvent(self, event):
@@ -2349,6 +2661,10 @@ class StatusField(QAbstractButton):
         painter.setPen(color)
         width = metrics.horizontalAdvance(self.text())
         painter.drawText(QRectF(x, rect.top(), width + 1, rect.height()), Qt.AlignmentFlag.AlignVCenter, self.text())
+        if self.star:  # the book list's star, after the text
+            radius = metrics.height() * STAR_FIELD_RADIUS
+            centre = QPointF(x + width + metrics.height() * 0.35 + radius, mid)
+            painter.fillPath(_star_path(centre, radius), STAR_COLOR)
 
 
 
@@ -2802,7 +3118,23 @@ class MainWindow(QMainWindow):
         self.opening_names = _load_opening_names()
         self.opening_label = StatusText(lambda: self.book_field._font())  # as the book's name
         self.opening_label.setContentsMargins(6, 0, 6, 0)
-        self.status_label = QLabel()
+        self.status_label = QLabel()  # short messages ("Synced"), in the size of the fields' text
+        status_font = QFont(self.status_label.font())
+        status_font.setPointSizeF(status_font.pointSizeF() * 1.15)
+        self.status_label.setFont(status_font)
+        self.status_label.setContentsMargins(6, 0, 6, 0)
+        # Sync Books: "Synced", "Unsynced", "Offline · unsynced" (click: sync)
+        self.sync_label = ClickableLabel()
+        self.sync_label.setFont(status_font)
+        self.sync_label.setContentsMargins(6, 0, 6, 0)
+        self.sync_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_label.clicked.connect(self._sync_books)
+        self.sync_label.hide()
+        self._sync_state: str | None = None
+        self._sync_stamps: dict = {}
+        self._sync_watch = QTimer(self)  # a book or its notes changed since the sync: unsynced
+        self._sync_watch.timeout.connect(self._check_synced)
+        self._sync_watch.start(SYNC_WATCH_MS)
         self.book_field = StatusField()
         self.book_field.clicked.connect(self._switch_book)
         self.statusBar().addWidget(ManualSizeGrip(self, left=True))
@@ -2812,6 +3144,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.book_field)
         self.statusBar().addWidget(self.engine_toggle)
         self.statusBar().addWidget(self.eval_field)
+        self.statusBar().addWidget(self.sync_label)
         self.statusBar().addWidget(self.status_label)
         self.statusBar().addWidget(self.opening_label, 1)  # at the right end
         self.opening_label.setFixedHeight(self.book_field.sizeHint().height())  # as the fields
@@ -2825,6 +3158,7 @@ class MainWindow(QMainWindow):
         size = _settings().value("window_size")  # as it was when OTB was last closed
         if isinstance(size, QSize) and size.isValid():
             self.resize(size)
+        QTimer.singleShot(0, lambda: self._sync_books(quiet=True))  # signed in: sync at startup
 
     @staticmethod
     def _book_slot(side: str) -> str | None:
@@ -2859,7 +3193,7 @@ class MainWindow(QMainWindow):
         """Opens `path` as the book of `side` and remembers it; the board
         turns to that side and goes back to the starting position, as in the
         Android app."""
-        if self.mode == "TRAIN":
+        if self.mode in TRAIN_MODES:
             self._stop_training()
         self._load_book(path)
         self.book_side = side
@@ -2867,7 +3201,7 @@ class MainWindow(QMainWindow):
         _settings().setValue("active_book", side)
         self._orient_board_to_book()
         self._load_line([])
-        if self.mode == "TRAIN":
+        if self.mode in TRAIN_MODES:
             self._start_training()
 
     def _switch_book(self):
@@ -2895,11 +3229,13 @@ class MainWindow(QMainWindow):
     def _set_mode(self, mode: str):
         if mode == self.mode:
             return
-        was_training = self.mode == "TRAIN"
+        was_training = self.mode in TRAIN_MODES
         self.mode = mode
         self.import_pgn_action.setEnabled(self.mode == "BUILD")
-        self.right_stack.setCurrentIndex(1 if mode == "TRAIN" else 0)
-        if mode == "TRAIN":
+        self.right_stack.setCurrentIndex(1 if mode in TRAIN_MODES else 0)
+        if mode in TRAIN_MODES:
+            if was_training:
+                self._stop_training()  # Train <-> Train Star: a new session
             self._start_training()
         elif was_training:
             self._stop_training()
@@ -2912,7 +3248,8 @@ class MainWindow(QMainWindow):
         colors and descriptions; the current one is ticked."""
         menu = QMenu(self)
         for mode, (label, icon, description, _dark, _light) in MODES.items():
-            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}  –  {description}")
+            star = " ★" if mode == "STAR" else ""
+            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}{star}  –  {description}")
             action.setCheckable(True)
             action.setChecked(mode == self.mode)
             action.triggered.connect(lambda _checked, mode=mode: self._set_mode(mode))
@@ -2948,6 +3285,15 @@ class MainWindow(QMainWindow):
         self.import_pgn_action.triggered.connect(self._import_pgn_dialog)
         self.import_pgn_action.setEnabled(self.mode == "BUILD")  # View and Train mode: read-only
         file_menu.addAction(self.import_pgn_action)
+
+        file_menu.addSeparator()
+        sync_action = QAction("Sync Books", self)
+        sync_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        sync_action.triggered.connect(lambda: self._sync_books())
+        file_menu.addAction(sync_action)
+        sync_settings_action = QAction("Google Drive…", self)
+        sync_settings_action.triggered.connect(self._google_drive_dialog)
+        file_menu.addAction(sync_settings_action)
 
         file_menu.addSeparator()
         reset_action = QAction("Reset Training Progress…", self)
@@ -3132,7 +3478,7 @@ class MainWindow(QMainWindow):
         self.engine_toggle.setToolTip(tip)
 
     def _on_engine_key(self):
-        if self.mode == "TRAIN":
+        if self.mode in TRAIN_MODES:
             return  # no engine while training
         if self.engine_toggle.unavailable:
             self._explain_no_engine()
@@ -3161,6 +3507,164 @@ class MainWindow(QMainWindow):
         none was chosen (or the chosen one is gone)."""
         folder = _settings().value("book_folder", "", type=str)
         return folder if folder and os.path.isdir(folder) else os.path.dirname(self.book.path)
+
+    # --- sync ----------------------------------------------------------
+
+    @staticmethod
+    def _google_token() -> str:
+        return _settings().value("google_refresh_token", "", type=str)
+
+    def _google_drive_dialog(self) -> bool:
+        """Signs in to Google Drive (or out); True when signed in afterwards."""
+        dialog = GoogleDriveDialog(self._google_token(), self)
+        dialog.exec()
+        _settings().setValue("google_refresh_token", dialog.token)
+        if not dialog.token:
+            self._set_sync_state(None)
+        elif self._sync_state is None:
+            self._set_sync_state("unsynced")
+        return bool(dialog.token)
+
+    def _ask_sync_decision(self, decision: Decision) -> str | None:
+        """The device's book and the server's are not known to be the same
+        book: the user chooses. None: skip this book."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Sync Books")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(decision.reason)
+        box.setInformativeText(
+            "Merge both: all moves and notes of both copies in one book.\n"
+            "Keep mine: this computer's book replaces the one on Google Drive.\n"
+            "Take Google Drive's: the book on Google Drive replaces this computer's."
+            if decision.can_merge else
+            "Keep mine: this computer's book replaces the one on Google Drive.\n"
+            "Take Google Drive's: the book on Google Drive replaces this computer's."
+        )
+        merge = box.addButton("Merge Both", QMessageBox.ButtonRole.AcceptRole) if decision.can_merge else None
+        mine = box.addButton("Keep Mine", QMessageBox.ButtonRole.ActionRole)
+        theirs = box.addButton("Take Google Drive's", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Skip", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return {merge: "merge", mine: "mine", theirs: "theirs"}.get(box.clickedButton())
+
+    def _sync_stamps_now(self) -> dict:
+        """When the White and Black books and their notes last changed."""
+        stamps = {}
+        for path in map(self._book_slot, ("White", "Black")):
+            if path:
+                stamps[path] = tuple(os.path.getmtime(p) if os.path.exists(p) else None
+                                     for p in (path, notes_path(path)))
+        return stamps
+
+    def _set_sync_state(self, state: str | None, tip: str = ""):
+        """The status bar's sync word: "syncing", "synced", "unsynced",
+        "offline"; None (not signed in): nothing shown."""
+        self._sync_state = state
+        if state is None:
+            self.sync_label.hide()
+            return
+        self.sync_label.setText({"syncing": "Syncing…", "synced": "Synced", "unsynced": "Unsynced",
+                                 "offline": "Offline · unsynced"}[state])
+        self.sync_label.setToolTip(tip or ("Your books are the same as on Google Drive" if state == "synced"
+                                           else "Click to sync your books with Google Drive"))
+        self.sync_label.show()
+
+    def _check_synced(self):
+        if self._sync_state == "synced" and self._sync_stamps_now() != self._sync_stamps:
+            self._set_sync_state("unsynced", "Changed since the last sync; click to sync")
+
+    def _sync_books(self, quiet: bool = False):
+        """Syncs the White and the Black book with Google Drive in a
+        background thread (the window must not freeze while Google answers),
+        with a small dialog meanwhile; then shows what happened. Not signed
+        in yet: signs in first. quiet (at startup): only if signed in, no
+        dialogs; the window is locked meanwhile, and the status bar tells
+        the outcome (a question about a book waits for a sync by hand)."""
+        if self._sync_state == "syncing":
+            return
+        if not self._google_token() and (quiet or not self._google_drive_dialog()):
+            self._set_sync_state(None)
+            return
+        self._flush_note()  # the note being written goes along
+        books = [(path, os.path.basename(path)) for path in map(self._book_slot, ("White", "Black")) if path]
+        if not books:
+            if not quiet:
+                self.status_label.setText("No books to sync")
+            return
+        self._sync_quiet = quiet
+        self._sync_training = self.mode in TRAIN_MODES
+        if self._sync_training:
+            self._stop_training()
+        state_dir = os.path.join(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "sync")
+        self._set_sync_state("syncing")
+        # no moves are added to a book while it is being merged: a modal
+        # dialog, or (quiet) the window locked
+        self._sync_dialog = QProgressDialog("Connecting to Google Drive…", None, 0, 0, self)
+        self._sync_dialog.setWindowTitle("Sync Books")
+        self._sync_dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        self._sync_dialog.setMinimumDuration(0)
+        if quiet:
+            self._sync_dialog.cancel()  # never shown
+            self.centralWidget().setEnabled(False)
+            self.menuBar().setEnabled(False)
+        else:
+            self._sync_dialog.show()
+        self._sync_lines: list[str] = []
+        self._sync_problems: list[str] = []
+        self._start_sync_job(SyncJob(self._google_token(), state_dir, books))
+
+    def _start_sync_job(self, job: "SyncJob"):
+        self._sync_job = job  # kept: its signals must outlive the thread's start
+        job.progress.connect(self._sync_dialog.setLabelText)
+        job.done.connect(self._sync_job_done)
+        threading.Thread(target=job.run, daemon=True).start()
+
+    def _sync_job_done(self, outcome: dict):
+        self._sync_lines += outcome["lines"]
+        self._sync_problems += outcome["problems"]
+        question = outcome.get("decide")
+        if question is not None:  # the user decides, then the sync goes on from that book
+            job = self._sync_job
+            remaining = job.books[outcome["index"]:]
+            if self._sync_quiet:  # asked when syncing by hand
+                choice = None
+                self._sync_problems.append(f"{question.reason} Click to sync and choose.")
+            else:
+                self._sync_dialog.hide()
+                choice = self._ask_sync_decision(question)
+                if choice is None:
+                    self._sync_lines.append(f"{remaining[0][1]}: skipped")
+            if choice is None:
+                remaining = remaining[1:]
+            if remaining:
+                if not self._sync_quiet:
+                    self._sync_dialog.show()
+                self._start_sync_job(SyncJob(job.token, job.state_dir, remaining, choice))
+                return
+        self._sync_dialog.close()
+        self.centralWidget().setEnabled(True)
+        self.menuBar().setEnabled(True)
+        if outcome.get("signed_out"):
+            _settings().setValue("google_refresh_token", "")  # sign in again next time
+        if self._sync_lines:
+            self._load_book(self.book.path)  # the open book as merged
+            self._rebuild_board()
+            self.refresh()
+        if self._sync_training:
+            self._start_training()
+        skipped = any(line.endswith(": skipped") for line in self._sync_lines)
+        if outcome.get("offline"):
+            self._set_sync_state("offline", "\n".join(self._sync_problems))
+        elif outcome.get("signed_out"):
+            self._set_sync_state(None)
+        elif self._sync_problems or skipped:
+            self._set_sync_state("unsynced", "\n".join(self._sync_problems) or "A book was skipped")
+        else:
+            self._sync_stamps = self._sync_stamps_now()
+            self._set_sync_state("synced")
+        if self._sync_problems and not self._sync_quiet:
+            QMessageBox.warning(self, "Sync Books", "\n".join(self._sync_lines + self._sync_problems))
 
     def _book_folder_dialog(self):
         dialog = BookFolderDialog(self._book_folder(), self)
@@ -3258,7 +3762,7 @@ class MainWindow(QMainWindow):
     def _note_kind(self) -> str:
         """What the note box shows: the training hint in train mode, the
         note on the position otherwise."""
-        return "hint" if self.mode == "TRAIN" else "text"
+        return "hint" if self.mode in TRAIN_MODES else "text"
 
     def _show_note(self):
         """The note box follows the board: a pending edit goes to the
@@ -3505,7 +4009,7 @@ class MainWindow(QMainWindow):
         self.ply = max(0, min(ply, len(self.game_moves)))
         self._rebuild_board()
         self.refresh()
-        if self.mode == "TRAIN" and not self._autoplay_timer.isActive():
+        if self.mode in TRAIN_MODES and not self._autoplay_timer.isActive():
             self._start_training()  # train mode: the training starts anew from here
 
     def goto_end(self):
@@ -3537,7 +4041,7 @@ class MainWindow(QMainWindow):
         self._show_hint_lit(False)
         self.board_widget.set_mark(None)
         user = chess.WHITE if self.book_side == "White" else chess.BLACK
-        self.training = TrainingSession(self.book, user, self.board)
+        self.training = TrainingSession(self.book, user, self.board, star_only=self.mode == "STAR")
         self.refresh()  # board colors, status bar, score sheet without the moves ahead
         self._train_step()
 
@@ -3569,7 +4073,12 @@ class MainWindow(QMainWindow):
         if session.is_complete():
             self._your_turn = False
             if self.ply == self._train_start:
-                self._set_train_text("No book moves from here")
+                if session.star_only and not self.book.has_stars():
+                    self._set_train_text("No star lines yet: right-click a book move and choose Star")
+                elif session.star_only:
+                    self._set_train_text("No star lines from here")
+                else:
+                    self._set_train_text("No book moves from here")
             else:
                 self._set_train_text("Line complete")
                 self._train_later(1600, self._restart_line)
@@ -3611,6 +4120,8 @@ class MainWindow(QMainWindow):
             self._set_train_text("")
             self._append_move(move)
             self.board_widget.set_mark((move.to_square, True))
+            if self.training.found_star:
+                self.board_widget.flash_star()
 
             def done():
                 self.board_widget.set_mark(None)
@@ -3636,7 +4147,7 @@ class MainWindow(QMainWindow):
     def _toggle_hint(self):
         """The Hint button (H): green arrows for the user's book moves; the
         core counts asking once against the mastery."""
-        if self.mode != "TRAIN" or not self._your_turn or self._train_busy:
+        if self.mode not in TRAIN_MODES or not self._your_turn or self._train_busy:
             return
         if self._hint_moves:
             self._hint_moves = []
@@ -3804,7 +4315,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def play_move(self, move: chess.Move):
-        if self.mode == "TRAIN":
+        if self.mode in TRAIN_MODES:
             self._train_move(move)
             return
         if self.mode == "BUILD":
@@ -3907,7 +4418,7 @@ class MainWindow(QMainWindow):
         """Shows the position before move number `ply` of the current line,
         then plays the line move by move until its end. Any mouse click or
         key press stops it (and then does what it normally does)."""
-        if self.mode == "TRAIN":
+        if self.mode in TRAIN_MODES:
             return  # the line would give the answers away
         self.goto_ply(ply - 1)
         self._autoplay_timer.start()
@@ -3945,8 +4456,13 @@ class MainWindow(QMainWindow):
             return
         entry: BookEntry = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
+        star_action = None
+        if self.board.turn == (chess.WHITE if self.book_side == "White" else chess.BLACK):
+            star_action = self._add_star_action(menu, entry)  # only the book's own moves get stars
         edit_weight_action = delete_action = None
         if self.mode == "BUILD":  # View mode: read-only, no editing actions
+            if star_action is not None:
+                menu.addSeparator()
             edit_weight_action = menu.addAction("Edit weight")
             delete_action = menu.addAction("Delete")
         if menu.isEmpty():
@@ -3954,10 +4470,28 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(self.move_list.mapToGlobal(pos))
         if chosen is None:
             return
-        if chosen == edit_weight_action:
+        if chosen == star_action:
+            self._toggle_star(entry)
+        elif chosen == edit_weight_action:
             self._edit_weight(entry)
         elif chosen == delete_action:
             self._delete_move(entry)
+
+    def _add_star_action(self, menu: QMenu, entry: BookEntry) -> QAction:
+        """The "Star" switch of a book move: marks it, and every move after
+        it, as a star line that train mode asks more often."""
+        action = menu.addAction("Star")
+        action.setCheckable(True)
+        action.setChecked(self.book.is_starred(entry))
+        action.setToolTip("Important line: asked more often in Train mode")
+        return action
+
+    def _toggle_star(self, entry: BookEntry):
+        try:
+            self.book.set_starred(entry, not self.book.is_starred(entry))
+        except OSError as e:
+            QMessageBox.warning(self, "Star", f"Could not save the book:\n{e}")
+        self.refresh()
 
     def _edit_weight(self, entry: BookEntry):
         weight, ok = QInputDialog.getInt(self, " ", "Weight:", entry.weight, 1, MAX_WEIGHT)
@@ -4018,11 +4552,16 @@ class MainWindow(QMainWindow):
         self.move_list.reset_hover()
         # mastery bars where the open book's side is to move: its own moves
         user = chess.WHITE if self.book_side == "White" else chess.BLACK
+        on_star_line = self.book.line_starred(self.board)
         for entry, move in self.book.moves_at(self.board):
             label = f"{self.board.san(move)} ({entry.weight})"
 
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, entry)
+            if self.book.is_starred(entry):
+                item.setData(STAR_ROLE, "own")
+            elif on_star_line:
+                item.setData(STAR_ROLE, "line")
             if self.board.turn == user:
                 item.setData(MASTERY_ROLE, self.book.mastery(entry))
             item.setForeground(QBrush(_icon_color()))
@@ -4034,7 +4573,7 @@ class MainWindow(QMainWindow):
         transposition_keys = self.book.transposition_keys()
         transposition_plies = set()
         # train mode: no moves ahead, they would give the answers away
-        shown = self.game_moves[: self.ply] if self.mode == "TRAIN" else self.game_moves
+        shown = self.game_moves[: self.ply] if self.mode in TRAIN_MODES else self.game_moves
         for ply, move in enumerate(shown, start=1):
             sans.append(board.san(move))
             board.push(move)
@@ -4061,7 +4600,7 @@ class MainWindow(QMainWindow):
         self._show_opening(board)
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
-        self.mode_field.set_content(label, icon, color, tint=color, bold=True)
+        self.mode_field.set_content(label, icon, color, tint=color, bold=True, star=self.mode == "STAR")
         self.book_field.set_content(_short_book_name(self.book.path), "book", side=self.book_side)
         other = "Black" if self.book_side == "White" else "White"
         self.book_field.setToolTip(

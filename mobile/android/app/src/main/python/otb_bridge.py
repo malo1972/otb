@@ -92,7 +92,9 @@ def set_note(line: str, text: str, kind: str) -> str:
 
 def book_moves(line: str) -> str:
     """The book moves of the position after `line`, most weighted first:
-    [{"uci": "g1f3", "san": "Nf3", "weight": 12, "mastery": 3}, ...].
+    [{"uci": "g1f3", "san": "Nf3", "weight": 12, "mastery": 3, "star": true}, ...];
+    star: the move is starred or the line to it already is (a star line);
+    starred: the move itself is starred.
     Castling is given as the king's own move (e1g1), the way the board
     expects it."""
     if _book is None:
@@ -101,6 +103,7 @@ def book_moves(line: str) -> str:
     for uci in line.split():
         board.push_uci(uci)
     today = mastery_day()
+    on_star_line = _book.line_starred(board)
     moves = []
     for entry, move in _book.moves_at(board):
         san = board.san(move)
@@ -109,6 +112,8 @@ def book_moves(line: str) -> str:
             "san": san,
             "weight": entry.weight,
             "mastery": _book.mastery(entry, today),
+            "star": on_star_line or _book.is_starred(entry),
+            "starred": _book.is_starred(entry),
         })
     return json.dumps(moves)
 
@@ -123,13 +128,14 @@ def reset_mastery() -> str:
     return json.dumps({"moves": _book.reset_mastery()})
 
 
-def train_start(line: str, user_color: str) -> str:
+def train_start(line: str, user_color: str, star_only: bool = False) -> str:
     """Starts training in the position after `line`; the user plays
-    user_color ("White" or "Black")."""
+    user_color ("White" or "Black"); star_only: Train Star mode, star lines
+    only. {"stars": the book has star lines}."""
     global _session
     color = chess.WHITE if user_color == "White" else chess.BLACK
-    _session = TrainingSession(_book, color, _board(line))
-    return "{}"
+    _session = TrainingSession(_book, color, _board(line), star_only=bool(star_only))
+    return json.dumps({"stars": _book.has_stars()})
 
 
 def train_next() -> str:
@@ -144,8 +150,10 @@ def train_next() -> str:
 
 
 def train_answer(uci: str) -> str:
-    """The user's move: {"right": true} or {"right": false}."""
-    return json.dumps({"right": _session.answer(_session.board.parse_uci(uci))})
+    """The user's move: {"right": true/false, "star": it is the first
+    right move onto a star line of this training line (the reward)}."""
+    right = _session.answer(_session.board.parse_uci(uci))
+    return json.dumps({"right": right, "star": right and _session.found_star})
 
 
 def train_hint() -> str:
@@ -177,6 +185,30 @@ def _entry(line: str, uci: str):
         if book_move == move:
             return entry
     return None
+
+
+def star_state(line: str) -> str:
+    """The star of the last move of `line` (the move that led to the
+    position): {"book": it is a book move, "own": it is starred, "line":
+    an earlier move is (the position is on a star line)}."""
+    if _book is None or not line.strip():
+        return json.dumps({"book": False, "own": False, "line": False})
+    *before, last = line.split()
+    board = _board(" ".join(before))
+    entry = _entry(" ".join(before), last)
+    return json.dumps({"book": entry is not None, "own": entry is not None and _book.is_starred(entry),
+                       "line": _book.line_starred(board)})
+
+
+def toggle_star(line: str) -> str:
+    """Stars the last move of `line` or takes its star away; then as
+    star_state."""
+    if _book is not None and line.strip():
+        *before, last = line.split()
+        entry = _entry(" ".join(before), last)
+        if entry is not None:
+            _book.set_starred(entry, not _book.is_starred(entry))
+    return star_state(line)
 
 
 def add_move(line: str, uci: str) -> str:
@@ -288,3 +320,65 @@ def opening(line: str) -> str:
         _openings = OpeningNames(pkgutil.get_data(__name__, "openings.tsv").decode("utf-8"))
     found = _openings.of_line(_board(line))
     return json.dumps(None if found is None else {"eco": found[0], "name": found[1]})
+
+
+# --- Sync Books (core/otb_sync.py): Google Drive ----------------------------
+
+def sign_in_start() -> str:
+    """Starts Google's device sign-in: {"device_code", "user_code",
+    "verification_url", "interval", "expires_in"} or {"error": ...}."""
+    from otb_sync import SyncError, start_sign_in
+
+    try:
+        code = start_sign_in()
+    except SyncError as error:
+        return json.dumps({"error": str(error)})
+    return json.dumps({"device_code": code.device_code, "user_code": code.user_code,
+                       "verification_url": code.verification_url, "interval": code.interval,
+                       "expires_in": code.expires_in})
+
+
+def sign_in_poll(device_code: str) -> str:
+    """{"token": refresh token} once allowed, {"waiting": true} meanwhile,
+    {"error": ...} when refused or expired."""
+    from otb_sync import SyncError, poll_sign_in
+
+    try:
+        token = poll_sign_in(device_code)
+    except SyncError as error:
+        return json.dumps({"error": str(error)})
+    return json.dumps({"token": token} if token else {"waiting": True})
+
+
+def sign_out(token: str) -> str:
+    from otb_sync import sign_out as withdraw
+
+    withdraw(token)
+    return json.dumps({"ok": True})
+
+
+def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decision: str) -> str:
+    """Syncs the book file at `path` with `name` on Google Drive. kind:
+    "access" (token: an access token from Play Services) or "device" (a
+    refresh token from the code sign-in).
+    decision: "" or the user's answer to a question asked before ("merge",
+    "mine", "theirs"). Returns {"status": "ok", "text": what happened},
+    {"status": "decide", "reason": ..., "can_merge": ...},
+    {"status": "signed_out", "text": ...} (sign in again) or
+    {"status": "error", "text": ...}. Reopen the book afterwards."""
+    from otb_sync import Decision, GoogleDrive, NotSignedIn, Offline, SyncError, SyncState
+    from otb_sync import sync_book as sync
+
+    try:
+        drive = GoogleDrive(access_token=token) if kind == "access" else GoogleDrive(token, "device")
+        drive.check()
+        result = sync(drive, SyncState(state_dir), path, name, decision or None)
+        return json.dumps({"status": "ok", "text": result.describe()})
+    except Decision as question:
+        return json.dumps({"status": "decide", "reason": question.reason, "can_merge": question.can_merge})
+    except NotSignedIn as error:
+        return json.dumps({"status": "signed_out", "text": str(error)})
+    except Offline as error:
+        return json.dumps({"status": "offline", "text": str(error)})
+    except (SyncError, OSError) as error:
+        return json.dumps({"status": "error", "text": f"{name}: {error}"})

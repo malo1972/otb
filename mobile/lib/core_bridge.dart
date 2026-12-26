@@ -34,7 +34,14 @@ class PickedBook {
 }
 
 class BookMove {
-  const BookMove({required this.move, required this.san, required this.weight, this.mastery = 0});
+  const BookMove({
+    required this.move,
+    required this.san,
+    required this.weight,
+    this.mastery = 0,
+    this.star = false,
+    this.starred = false,
+  });
 
   /// Castling as the king's own move (e1g1), as the board draws arrows.
   final NormalMove move;
@@ -43,6 +50,28 @@ class BookMove {
 
   /// How reliably the user knows this move, 0-10 (train mode).
   final int mastery;
+
+  /// Starred, or on a star line already.
+  final bool star;
+
+  /// The move itself is starred (the strip's window glows on it).
+  final bool starred;
+}
+
+/// The star of the move that led to the position: [book] it is a book
+/// move, [own] it is starred, [line] an earlier move is.
+class StarState {
+  const StarState({this.book = false, this.own = false, this.line = false});
+
+  final bool book;
+  final bool own;
+  final bool line;
+
+  static StarState fromJson(dynamic json) => StarState(
+    book: json['book'] as bool? ?? false,
+    own: json['own'] as bool? ?? false,
+    line: json['line'] as bool? ?? false,
+  );
 }
 
 /// One move order to a position: the moves from the starting position.
@@ -51,6 +80,60 @@ class MoveOrder {
 
   final List<NormalMove> moves;
   final List<String> sans;
+}
+
+/// A started Google sign-in: enter [userCode] at [verificationUrl];
+/// [error] when it could not be started.
+class SignInCode {
+  const SignInCode({
+    required this.error,
+    required this.deviceCode,
+    required this.userCode,
+    required this.verificationUrl,
+    required this.interval,
+    required this.expiresIn,
+  });
+
+  final String? error;
+  final String deviceCode;
+  final String userCode;
+  final String verificationUrl;
+  final int interval;
+  final int expiresIn;
+}
+
+/// The answer of a book's sync: [status] "ok" (text: what happened),
+/// "decide" (text: why the user has to choose), "signed_out" or "error".
+class SyncAnswer {
+  const SyncAnswer({required this.status, required this.text, this.canMerge = false});
+
+  final String status;
+  final String text;
+  final bool canMerge;
+}
+
+/// Google's sign-in through Play Services (MainActivity, "otb/google"):
+/// the sheet asks once; afterwards access tokens come without asking.
+class GoogleAuth {
+  static const _channel = MethodChannel('otb/google');
+
+  /// Play Services are there (not on devices without Google, e.g. many
+  /// F-Droid users): else the code sign-in.
+  static Future<bool> available() async {
+    try {
+      return await _channel.invokeMethod<bool>('available') ?? false;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// An access token for OTB's Drive folder; null when the user cancelled.
+  /// Not [interactive]: throws instead of showing Google's sheet.
+  static Future<String?> authorize({bool interactive = true}) =>
+      _channel.invokeMethod<String>('authorize', interactive);
+
+  /// Forgets a token that Google no longer takes.
+  static Future<void> clearToken(String token) => _channel.invokeMethod('clearToken', token);
 }
 
 class CoreBridge {
@@ -87,6 +170,50 @@ class CoreBridge {
     );
   }
 
+  /// Starts Google's device sign-in: the code to enter at the address.
+  static Future<SignInCode> signInStart() async {
+    final json = await _call('sign_in_start', []);
+    return SignInCode(
+      error: json['error'] as String?,
+      deviceCode: json['device_code'] as String? ?? '',
+      userCode: json['user_code'] as String? ?? '',
+      verificationUrl: json['verification_url'] as String? ?? 'https://www.google.com/device',
+      interval: json['interval'] as int? ?? 5,
+      expiresIn: json['expires_in'] as int? ?? 1800,
+    );
+  }
+
+  /// The refresh token once the user allowed access, null while waiting;
+  /// throws the reason as a String when refused or expired.
+  static Future<String?> signInPoll(String deviceCode) async {
+    final json = await _call('sign_in_poll', [deviceCode]);
+    if (json['error'] != null) throw json['error'] as String;
+    return json['token'] as String?;
+  }
+
+  /// Withdraws OTB's access to the Google Drive.
+  static Future<void> signOut(String token) => _call('sign_out', [token]);
+
+  /// Syncs the book file at [path] with [name] on Google Drive
+  /// (otb_sync.sync_book); [decision] answers an earlier "decide".
+  /// [kind]: "access" (a token from [GoogleAuth]) or "device" (from the
+  /// code sign-in).
+  static Future<SyncAnswer> syncBook(
+    String token,
+    String kind,
+    String stateDir,
+    String path,
+    String name, [
+    String decision = '',
+  ]) async {
+    final json = await _call('sync_book', [token, kind, stateDir, path, name, decision]);
+    return SyncAnswer(
+      status: json['status'] as String,
+      text: json['text'] as String? ?? json['reason'] as String? ?? '',
+      canMerge: json['can_merge'] as bool? ?? false,
+    );
+  }
+
   /// Makes a picked file the book at [path]; a package brings its notes.
   static Future<void> installBook(String picked, String path) => _call('install_book', [picked, path]);
 
@@ -114,6 +241,8 @@ class CoreBridge {
           san: m['san'] as String,
           weight: m['weight'] as int,
           mastery: m['mastery'] as int? ?? 0,
+          star: m['star'] as bool? ?? false,
+          starred: m['starred'] as bool? ?? false,
         ),
     ];
   }
@@ -129,9 +258,21 @@ class CoreBridge {
 
   /// Starts training in the position after [line]; the user plays
   /// [userColor] ("White" or "Black").
-  static Future<void> trainStart(List<NormalMove> line, String userColor) async {
-    await _invoke('train_start', [line.map((m) => m.uci).join(' '), userColor]);
+  /// [starOnly]: Train Star mode. True when the book has star lines.
+  static Future<bool> trainStart(List<NormalMove> line, String userColor, {bool starOnly = false}) async {
+    final json = jsonDecode(
+      await _invoke('train_start', [line.map((m) => m.uci).join(' '), userColor, starOnly]) ?? '{}',
+    );
+    return json['stars'] == true;
   }
+
+  /// The star of the last move of [line].
+  static Future<StarState> starState(List<NormalMove> line) async =>
+      StarState.fromJson(await _call('star_state', [line.map((m) => m.uci).join(' ')]));
+
+  /// Stars the last move of [line] or takes its star away.
+  static Future<StarState> toggleStar(List<NormalMove> line) async =>
+      StarState.fromJson(await _call('toggle_star', [line.map((m) => m.uci).join(' ')]));
 
   /// The next step of the line: the other side's move (already played in
   /// the session), the user's turn, or the end of the line.
@@ -142,10 +283,11 @@ class CoreBridge {
     return opponent != null ? TrainStep.opponent(NormalMove.fromUci(opponent)) : const TrainStep.user();
   }
 
-  /// The user's move: right (a book move) or wrong.
-  static Future<bool> trainAnswer(NormalMove move) async {
+  /// The user's move: right (a book move) or wrong; star: the first right
+  /// move onto a star line of the training line.
+  static Future<({bool right, bool star})> trainAnswer(NormalMove move) async {
     final json = jsonDecode(await _invoke('train_answer', [move.uci]) ?? '{}');
-    return json['right'] == true;
+    return (right: json['right'] == true, star: json['star'] == true);
   }
 
   /// The user's book moves for the hint (costs mastery once per move).

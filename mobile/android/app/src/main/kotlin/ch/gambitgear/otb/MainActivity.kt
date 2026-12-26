@@ -11,6 +11,13 @@ import android.os.Handler
 import android.os.Looper
 import android.graphics.Rect
 import com.chaquo.python.Python
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
 import com.chaquo.python.android.AndroidPlatform
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -30,6 +37,8 @@ class MainActivity : FlutterActivity() {
     // One worker thread: the Python book is not shared between threads.
     private val worker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
+    // The Flutter call waiting for the answer of Google's sign-in sheet.
+    private var authorizing: MethodChannel.Result? = null
 
     override fun onPostResume() {
         super.onPostResume()
@@ -81,6 +90,24 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        // Sync Books' Google sign-in through Play Services: "available",
+        // "authorize" (an access token for OTB's hidden Drive folder; shows
+        // Google's sheet once, when interactive) and "clearToken".
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "otb/google")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "available" -> result.success(
+                        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) == ConnectionResult.SUCCESS
+                    )
+                    "authorize" -> authorize(call.arguments as? Boolean ?: true, result)
+                    "clearToken" -> {
+                        Identity.getAuthorizationClient(this)
+                            .clearToken(ClearTokenRequest.builder().setToken(call.arguments as String).build())
+                            .addOnCompleteListener { result.success(null) }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         // Crash reports (lib/diagnostics.dart): how the app ended before, the
         // device, and the report mail.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "otb/diag")
@@ -103,6 +130,52 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /**
+     * An access token for OTB's hidden folder in the user's Google Drive
+     * (scope drive.appdata). Google's sheet asks the user once (only when
+     * [interactive]; otherwise the answer is an error "consent"); later
+     * the token comes without asking. null: the user cancelled.
+     */
+    private fun authorize(interactive: Boolean, result: MethodChannel.Result) {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/drive.appdata")))
+            .build()
+        Identity.getAuthorizationClient(this).authorize(request)
+            .addOnSuccessListener { answer ->
+                val pending = answer.pendingIntent
+                if (!answer.hasResolution() || pending == null) {
+                    result.success(answer.accessToken)
+                } else if (!interactive) {
+                    result.error("consent", "Sign in with Google first.", null)
+                } else {
+                    authorizing?.success(null)
+                    authorizing = result
+                    try {
+                        startIntentSenderForResult(pending.intentSender, AUTHORIZE, null, 0, 0, 0, null)
+                    } catch (e: Exception) {
+                        authorizing = null
+                        result.error("google", e.message, null)
+                    }
+                }
+            }
+            .addOnFailureListener { e -> result.error("google", e.message ?: "$e", null) }
+    }
+
+    @Deprecated("Google's sheet answers here")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != AUTHORIZE) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = authorizing ?: return
+        authorizing = null
+        try {
+            result.success(Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data).accessToken)
+        } catch (e: ApiException) {
+            result.success(null) // cancelled
+        }
     }
 
     /**
@@ -225,5 +298,9 @@ class MainActivity : FlutterActivity() {
         } catch (e: ActivityNotFoundException) {
             false
         }
+    }
+
+    companion object {
+        private const val AUTHORIZE = 4711
     }
 }

@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Sync Books: only Google sign-in and the app's hidden folder in the user's Google Drive -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="OTB"
         android:name="${applicationName}"

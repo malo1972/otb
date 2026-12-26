@@ -58,6 +58,10 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 
 if [ "$BUILD" = 1 ]; then
+  if [ ! -f google_secrets.json ]; then
+    echo "google_secrets.json is missing: Sync Books could not sign in (see core/otb_sync.py)." >&2
+    exit 1
+  fi
   step "Building the snap (snapcraft pack)"
   rm -f "$SNAP_FILE"
   snapcraft pack

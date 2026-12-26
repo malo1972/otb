@@ -26,3 +26,5 @@ stage/
 prime/
 *.snap
 
+# Google's client secret for Sync Books (see core/otb_sync.py)
+google_secrets.json

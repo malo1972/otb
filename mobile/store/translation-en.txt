@@ -27,7 +27,7 @@ STOCKFISH BUILT IN
 • No setup needed, works offline
 
 YOUR DATA STAYS YOURS
-• No account, no ads, no tracking, no internet access
+• No account, no ads, no tracking; internet only for the optional sync through your own Google Drive
 • Share or save a book with one tap (WhatsApp, e-mail, Google Drive …) to use it on your computer
 
 FREE AND OPEN SOURCE

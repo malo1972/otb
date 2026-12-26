@@ -35,7 +35,7 @@ STOCKFISH BUILT IN
 • No setup needed, works offline
 
 YOUR DATA STAYS YOURS
-• No account, no ads, no tracking, no internet access
+• No account, no ads, no tracking; internet only for the optional sync through your own Google Drive
 • Share or save a book with one tap (WhatsApp, e-mail, Google Drive …) to use it on your computer
 
 FREE AND OPEN SOURCE
@@ -76,7 +76,7 @@ STOCKFISH EINGEBAUT
 • Keine Einrichtung nötig, funktioniert offline
 
 DEINE DATEN BLEIBEN BEI DIR
-• Kein Konto, keine Werbung, kein Tracking, kein Internetzugriff
+• Kein Konto, keine Werbung, kein Tracking; Internet nur für den optionalen Abgleich über dein eigenes Google Drive
 • Ein Buch mit einem Tipp teilen oder speichern (WhatsApp, E-Mail, Google Drive …), um es am Computer zu verwenden
 
 FREI UND QUELLOFFEN
@@ -93,8 +93,10 @@ Projektseite: https://gambitgear.ch/de/projects/opening-tree-builder.html
 - Content rating: utility/reference app; no violence, no user interaction or
   chat, no sharing of location, no purchases, no gambling
 - Target audience: 13–15, 16–17, 18 and over (no children's age groups)
-- Data safety: no data collected, no data shared; the app has no internet
-  access (no INTERNET permission)
+- Data safety: no data collected, no data shared. The app has the INTERNET
+  permission only for the optional Sync Books: books and notes go to a
+  hidden app folder in the user's own Google Drive (Google sign-in, scope
+  drive.appdata), never to Gambit Gear or anyone else
 - Government app, financial features, health: no
 - Category: Education (the app was created as an app, not a game, so the
   game category "Board" is not available)

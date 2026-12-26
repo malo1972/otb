@@ -67,9 +67,11 @@ MAX_WEIGHT = 0xFFFF  # polyglot stores the weight as an unsigned 16-bit value
 #   bits 31-24  MASTERY_MARK, telling OTB's data apart from other programs'
 #   bits 23-20  mastery 0-10
 #   bits 19-4   day of the last training, counted from MASTERY_EPOCH
-#   bits 3-0    free
+#   bits 3-1    free
+#   bit 0       the star: the user marked the move as important (STAR_BIT)
 # A learn field without the mark (0, or another program's data) counts as
-# mastery 0, never trained.
+# mastery 0, never trained, no star. A starred move that was never trained
+# holds the mark with mastery 0 and day 0.
 MASTERY_MARK = 0x4D  # "M"
 MASTERY_MAX = 10
 MASTERY_EPOCH = datetime.date(2026, 1, 1)
@@ -78,6 +80,11 @@ MASTERY_STEP = {"right": +1, "wrong": -3, "hint": -1}
 # Train mode asks a move with a chance growing with its "need", 1 - mastery/10;
 # a mastered move keeps a small need, so it still comes up now and then.
 MASTERY_MIN_NEED = 0.03
+# Star lines: a starred move and every move after it in the book are "on a
+# star line"; train mode asks the user's moves on star lines with a need of
+# at least STAR_MIN_NEED, so they keep coming up even when mastered.
+STAR_BIT = 0x1
+STAR_MIN_NEED = 0.5
 
 
 def mastery_day(date: datetime.date | None = None) -> int:
@@ -86,9 +93,13 @@ def mastery_day(date: datetime.date | None = None) -> int:
     return max(0, min(days, 0xFFFF))
 
 
-def pack_mastery(mastery: int, day: int) -> int:
+def pack_mastery(mastery: int, day: int, starred: bool = False) -> int:
     mastery = max(0, min(mastery, MASTERY_MAX))
-    return (MASTERY_MARK << 24) | (mastery << 20) | ((day & 0xFFFF) << 4)
+    return (MASTERY_MARK << 24) | (mastery << 20) | ((day & 0xFFFF) << 4) | (STAR_BIT if starred else 0)
+
+
+def is_starred(learn: int) -> bool:
+    return learn >> 24 == MASTERY_MARK and bool(learn & STAR_BIT)
 
 
 def unpack_mastery(learn: int) -> tuple[int, int] | None:
@@ -180,13 +191,18 @@ def _write_atomic(path: str, data: bytes) -> None:
 def read_book_file(path: str) -> tuple[list[BookEntry], str | None, int | None]:
     """The entries, the repertoire color ("White", "Black", "Both"; None
     without a color marker) and the book ID (None if it has none)."""
-    entries: list[BookEntry] = []
-    color = book_id = None
     try:
         with open(path, "rb") as f:
             data = f.read()
     except FileNotFoundError:
-        return entries, color, book_id
+        return [], None, None
+    return parse_book(data)
+
+
+def parse_book(data: bytes) -> tuple[list[BookEntry], str | None, int | None]:
+    """A book file's bytes -> (entries, color, book ID), as read_book_file."""
+    entries: list[BookEntry] = []
+    color = book_id = None
     for offset in range(0, len(data) - 15, 16):
         key, mv, weight, learn = struct.unpack_from(">QHHI", data, offset)
         if key == 0 and learn == COLOR_MARKER_MAGIC:
@@ -224,10 +240,15 @@ def _marker_records(color: str | None, book_id: int | None) -> bytes:
     return records
 
 
+def book_bytes(entries: list[BookEntry], color: str | None = None, book_id: int | None = None) -> bytes:
+    """The book file's content: markers, then the entries sorted by position key."""
+    ordered = sorted(entries, key=lambda e: e.key)
+    return _marker_records(color, book_id) + b"".join(map(_pack_entry, ordered))
+
+
 def save_book(path: str, entries: list[BookEntry], color: str | None = None,
               book_id: int | None = None) -> None:
-    ordered = sorted(entries, key=lambda e: e.key)
-    _write_atomic(path, _marker_records(color, book_id) + b"".join(map(_pack_entry, ordered)))
+    _write_atomic(path, book_bytes(entries, color, book_id))
 
 
 def patch_book(path: str, entry: BookEntry, is_new: bool, records_before: int) -> bool:
@@ -870,7 +891,7 @@ class Book:
             changed = [entry for entry, _ in self.moves_at(board)]
         records = self._records()
         for entry in changed:
-            entry.learn = pack_mastery(mastery_of(entry.learn, today) + step, today)
+            entry.learn = pack_mastery(mastery_of(entry.learn, today) + step, today, is_starred(entry.learn))
             if not patch_book(self.path, entry, False, records):
                 self.save()
                 break  # save wrote every entry, including the others
@@ -878,60 +899,131 @@ class Book:
     def reset_mastery(self) -> int:
         """Erases all training progress: every move's mastery back to 0.
         Only OTB's mastery data is cleared; other programs' learn data stays.
-        Returns the number of moves that had any; the file is written only then."""
-        trained = [e for e in self.entries if unpack_mastery(e.learn) is not None]
+        Returns the number of moves that had any; the file is written only then.
+        Stars stay."""
+        trained = [e for e in self.entries if unpack_mastery(e.learn) not in (None, (0, 0))]
         for entry in trained:
-            entry.learn = 0
+            entry.learn = pack_mastery(0, 0, True) if is_starred(entry.learn) else 0
         if trained:
             self.save()
         return len(trained)
 
+    # --- stars ---------------------------------------------------------
+
+    def is_starred(self, entry: BookEntry) -> bool:
+        return is_starred(entry.learn)
+
+    def set_starred(self, entry: BookEntry, starred: bool) -> None:
+        """Stars the move or takes its star away; written to the file at once.
+        Keeps the move's mastery (another program's learn data is replaced)."""
+        if is_starred(entry.learn) == starred:
+            return
+        stored = unpack_mastery(entry.learn) or (0, 0)
+        if starred or stored != (0, 0):
+            entry.learn = pack_mastery(*stored, starred)
+        else:
+            entry.learn = 0  # nothing left of OTB's data
+        if not patch_book(self.path, entry, False, self._records()):
+            self.save()
+
+    def line_starred(self, board: chess.Board) -> bool:
+        """Whether the line that led to board (its moves from the root)
+        passes a starred move: board is then on a star line."""
+        position = board.root()
+        for move in board.move_stack:
+            if any(book_move == move and is_starred(e.learn) for e, book_move in self.moves_at(position)):
+                return True
+            position.push(move)
+        return False
+
+    def has_stars(self) -> bool:
+        return any(is_starred(e.learn) for e in self.entries)
+
+    def star_keys(self) -> set[int]:
+        """The positions from which a starred move can still be reached
+        (a starred move's own position included)."""
+        before: dict[int, list[int]] = {}
+        for e in self.entries:
+            if e.resulting_key is not None:
+                before.setdefault(e.resulting_key, []).append(e.key)
+        found = {e.key for e in self.entries if is_starred(e.learn)}
+        todo = list(found)
+        while todo:
+            for key in before.get(todo.pop(), []):
+                if key not in found:
+                    found.add(key)
+                    todo.append(key)
+        return found
+
+    def star_moves_at(self, board: chess.Board) -> list[tuple[BookEntry, chess.Move]]:
+        """The book moves in this position that are on a star line or lead
+        to one: what "Train Star" mode asks and plays."""
+        moves = self.moves_at(board)
+        if self.line_starred(board):
+            return moves
+        keys = self.star_keys()
+        return [(e, m) for e, m in moves if is_starred(e.learn) or e.resulting_key in keys]
+
     def training_needs(self, user_color: chess.Color, today: int | None = None, max_depth: int = 40):
-        """need(key, turn, depth): how much the line from a position still has
-        to be trained, 0-1 -- the largest need of the user's book moves in it,
-        a little less the further away they are. Works on the stored
-        position keys only (no boards), so it stays fast for big books."""
+        """need(key, turn, star, depth): how much the line from a position
+        still has to be trained, 0-1 -- the largest need of the user's book
+        moves in it, a little less the further away they are. star: the
+        position is on a star line already; the user's moves on star lines
+        need at least STAR_MIN_NEED. Works on the stored position keys only
+        (no boards), so it stays fast for big books."""
         today = mastery_day() if today is None else today
         entries_by_key = self._entries_by_key()
-        memo: dict[int, float] = {}
+        memo: dict[tuple[int, bool], float] = {}
         on_path: set[int] = set()
 
-        def need(key: int, turn: chess.Color, depth: int) -> float:
+        def need(key: int, turn: chess.Color, star: bool, depth: int) -> float:
             if depth == 0 or key in on_path:
                 return 0.0
-            if key in memo:
-                return memo[key]
+            if (key, star) in memo:
+                return memo[(key, star)]
             entries = [e for e in entries_by_key.get(key, []) if e.resulting_key is not None]
             on_path.add(key)
             best = 0.0
             for e in entries:
-                after = need(e.resulting_key, not turn, depth - 1)
+                starred = star or is_starred(e.learn)
+                after = need(e.resulting_key, not turn, starred, depth - 1)
                 if turn == user_color:
-                    best = max(best, mastery_need(e.learn, today), 0.9 * after)
+                    own = mastery_need(e.learn, today)
+                    if starred:
+                        own = max(own, STAR_MIN_NEED)
+                    best = max(best, own, 0.9 * after)
                 else:
                     best = max(best, after)
             on_path.discard(key)
-            memo[key] = best
+            memo[(key, star)] = best
             return best
 
-        return lambda key, turn, depth=max_depth: need(key, turn, depth)
+        return lambda key, turn, star=False, depth=max_depth: need(key, turn, star, depth)
 
     def training_move(
-        self, board: chess.Board, user_color: chess.Color, today: int | None = None, rng: random.Random | None = None
+        self,
+        board: chess.Board,
+        user_color: chess.Color,
+        today: int | None = None,
+        rng: random.Random | None = None,
+        star_only: bool = False,
     ) -> chess.Move | None:
         """Train mode, the other side's move: a book move chosen at random,
         steered towards lines whose moves the user knows least. The chance
         of each move is the need of the line after it, times its weight
         relative to the most weighted move (at least 0.2), so the main line
-        comes first among lines that need the same training."""
-        moves = self.moves_at(board)
+        comes first among lines that need the same training. star_only:
+        only moves on star lines or towards them (Train Star mode)."""
+        moves = self.star_moves_at(board) if star_only else self.moves_at(board)
         if not moves:
             return None
         need = self.training_needs(user_color, today)
+        star = self.line_starred(board)
         top = max(entry.weight for entry, _ in moves) or 1
         chances = []
         for entry, move in moves:
-            after = need(entry.resulting_key, not board.turn) if entry.resulting_key is not None else 0.0
+            starred = star or is_starred(entry.learn)
+            after = need(entry.resulting_key, not board.turn, starred) if entry.resulting_key is not None else 0.0
             chances.append(max(after, MASTERY_MIN_NEED) * max(entry.weight / top, 0.2))
         return (rng or random).choices([move for _, move in moves], weights=chances)[0]
 
@@ -1115,32 +1207,41 @@ class TrainingSession:
         start: chess.Board,
         today: int | None = None,
         rng: random.Random | None = None,
+        star_only: bool = False,
     ):
         self.book = book
+        self.star_only = star_only  # Train Star mode: star lines only
         self.user_color = user_color
         self.start = start.copy()
         self.board = start.copy()
         self.today = today
         self.rng = rng
         self._answered = False  # the user's move in this position has been scored
+        # the line has reached a star line (no reward for one the start is on already)
+        self._star_at_start = book.line_starred(start)
+        self._star_found = self._star_at_start
+        self.found_star = False  # the last answer was the user's first move on a star line
 
     def user_to_move(self) -> bool:
         return self.board.turn == self.user_color
 
     def book_moves(self) -> list[chess.Move]:
-        """The book moves in the current position."""
-        return [move for _, move in self.book.moves_at(self.board)]
+        """The book moves in the current position (star_only: those on or
+        towards a star line)."""
+        moves = self.book.star_moves_at(self.board) if self.star_only else self.book.moves_at(self.board)
+        return [move for _, move in moves]
 
     def is_complete(self) -> bool:
-        """The side to move has no book move left: the line is done."""
-        return not self.book.moves_at(self.board)
+        """The side to move has no book move left (star_only: none on or
+        towards a star line): the line is done."""
+        return not self.book_moves()
 
     def opponent_move(self) -> chess.Move | None:
         """The other side's book move, played on the session's board; None
         when the line is complete. Only on the other side's turn."""
         if self.user_to_move():
             raise ValueError("it is the user's turn")
-        move = self.book.training_move(self.board, self.user_color, self.today, self.rng)
+        move = self.book.training_move(self.board, self.user_color, self.today, self.rng, self.star_only)
         if move is not None:
             self.board.push(move)
             self._answered = False
@@ -1155,9 +1256,12 @@ class TrainingSession:
             move = standard_move(self.board, move)
         right = move in self.book_moves()
         self._score("right" if right else "wrong", move)
+        self.found_star = False
         if right:
             self.board.push(move)
             self._answered = False
+            if not self._star_found and self.book.line_starred(self.board):
+                self._star_found = self.found_star = True  # rewarded once per line
         return right
 
     def hint(self) -> list[chess.Move]:
@@ -1169,6 +1273,7 @@ class TrainingSession:
         """Back to the starting position, for the next line."""
         self.board = self.start.copy()
         self._answered = False
+        self._star_found, self.found_star = self._star_at_start, False
 
     def _score(self, result: str, move: chess.Move | None) -> None:
         if self._answered:

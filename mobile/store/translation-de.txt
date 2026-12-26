@@ -27,7 +27,7 @@ STOCKFISH EINGEBAUT
 • Keine Einrichtung nötig, funktioniert offline
 
 DEINE DATEN BLEIBEN BEI DIR
-• Kein Konto, keine Werbung, kein Tracking, kein Internetzugriff
+• Kein Konto, keine Werbung, kein Tracking; Internet nur für den optionalen Abgleich über dein eigenes Google Drive
 • Ein Buch mit einem Tipp teilen oder speichern (WhatsApp, E-Mail, Google Drive …), um es am Computer zu verwenden
 
 FREI UND QUELLOFFEN

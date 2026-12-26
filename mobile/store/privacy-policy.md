@@ -1,0 +1,123 @@
+# Privacy policy: Opening Tree Builder
+
+Draft for https://gambitgear.ch/legal/privacy.html#otb-app (English) and
+https://gambitgear.ch/de/legal/privacy.html#otb-app (German). It replaces the
+section "Opening Tree Builder app (Android)" there, which says that the app has
+no internet access. Publish it before the first version with Sync Books.
+
+## English
+
+### Opening Tree Builder (Android, Windows, Linux, Mac)
+
+Opening Tree Builder (OTB) sends us no data by itself. It has no user account
+with us, no advertising, no analytics and no tracking. We operate no server for
+OTB and never receive your books, your notes or your Google account details.
+
+**Your books.** Your books and notes are stored on your device. On Android, the
+books you select are copied into the app's private storage. A book leaves the
+device only when you share or save it elsewhere yourself, or when you turn on
+Sync Books. If you share a book, the app you choose for this (for example
+WhatsApp or e-mail) handles the file under its own privacy policy.
+
+**Sync Books (optional).** From the version that offers Sync Books, you can keep
+your books the same on several devices through your own Google Drive. OTB
+connects to the internet only for this, and only after you have signed in with
+Google and allowed access.
+
+- *What OTB can access:* only a hidden folder that Google Drive reserves for OTB
+  (permission "drive.appdata"). OTB cannot see your other files, your photos or
+  your e-mails, and it does not receive your name or e-mail address.
+- *What is stored there:* your opening books with their training progress and
+  stars, and your notes.
+- *What it is used for:* only for syncing your books between your devices. The
+  data is transferred directly between your device and Google over an encrypted
+  connection. It is not passed on to us or to anyone else, and not used for
+  advertising or for training AI models.
+- *On your device:* OTB keeps a copy of the last synced state and, where needed,
+  the key Google issues for access. Your Google password is never visible to OTB.
+- *Google:* Google processes the sign-in and the stored files under its own
+  [privacy policy](https://policies.google.com/privacy).
+
+**Deleting synced data and ending access.** To delete the synced data, open
+Google Drive on a computer, go to Settings, then Manage apps, find Opening Tree
+Builder and delete its hidden app data. Do this before you sign out. To end
+OTB's access, choose Sign Out in OTB, or remove OTB in your Google account under
+[third-party connections](https://myaccount.google.com/connections). The books
+on your devices stay in either case.
+
+**Problem reports (Android, optional).** If you choose Report a Problem, OTB
+prepares an e-mail to us in your mail app. The attached report contains the app
+version, your phone model, error messages and what the app was showing (such as
+the book name and the current line), but not your books or notes. You can read it
+first, and nothing is sent unless you send the e-mail yourself. We then see your
+e-mail address, use it and the report only to deal with the problem, and delete
+both once they are no longer needed.
+
+**Backup and uninstalling on Android.** If backup is turned on for your phone,
+Android may include the app's data in your backup to your Google account. When
+you uninstall the app, its books are deleted from the phone. Synced copies in
+your Google Drive are not deleted by this.
+
+Questions: info@gambitgear.ch
+
+## Deutsch
+
+### Opening Tree Builder (Android, Windows, Linux, Mac)
+
+Opening Tree Builder (OTB) übermittelt uns von sich aus keine Daten. Es gibt kein
+Benutzerkonto bei uns, keine Werbung, keine Analyse- und keine
+Tracking-Werkzeuge. Wir betreiben keinen Server für OTB und erhalten weder deine
+Bücher noch deine Notizen noch Angaben zu deinem Google-Konto.
+
+**Deine Bücher.** Deine Bücher und Notizen sind auf deinem Gerät gespeichert.
+Unter Android werden die Bücher, die du auswählst, in den privaten Speicher der
+App kopiert. Ein Buch verlässt das Gerät nur, wenn du es selbst teilst oder
+anderswo speicherst oder wenn du Sync Books einschaltest. Teilst du ein Buch,
+verarbeitet die App, die du dafür wählst (zum Beispiel WhatsApp oder E-Mail),
+die Datei nach ihrer eigenen Datenschutzerklärung.
+
+**Sync Books (freiwillig).** Ab der Version mit Sync Books kannst du deine
+Bücher über dein eigenes Google Drive auf mehreren Geräten gleich halten. Nur
+dafür verbindet sich OTB mit dem Internet, und erst, nachdem du dich bei Google
+angemeldet und den Zugriff erlaubt hast.
+
+- *Worauf OTB zugreifen kann:* nur auf einen versteckten Ordner, den Google Drive
+  für OTB reserviert (Berechtigung «drive.appdata»). OTB sieht weder deine
+  anderen Dateien noch deine Fotos oder E-Mails und erhält weder deinen Namen
+  noch deine E-Mail-Adresse.
+- *Was dort gespeichert wird:* deine Eröffnungsbücher mit Trainingsstand und
+  Sternen sowie deine Notizen.
+- *Wofür es verwendet wird:* nur für den Abgleich deiner Bücher zwischen deinen
+  Geräten. Die Daten werden verschlüsselt und direkt zwischen deinem Gerät und
+  Google übertragen. Sie werden weder an uns noch an andere weitergegeben und
+  weder für Werbung noch für das Training von KI-Modellen verwendet.
+- *Auf deinem Gerät:* OTB behält eine Kopie des zuletzt abgeglichenen Stands und,
+  wo nötig, den Zugangsschlüssel, den Google ausstellt. Dein Google-Passwort
+  bekommt OTB nie zu sehen.
+- *Google:* Google verarbeitet die Anmeldung und die gespeicherten Dateien nach
+  seiner eigenen [Datenschutzerklärung](https://policies.google.com/privacy?hl=de).
+
+**Abgeglichene Daten löschen und Zugriff beenden.** Um die abgeglichenen Daten zu
+löschen, öffne Google Drive am Computer, gehe zu Einstellungen, dann Apps
+verwalten, suche Opening Tree Builder und lösche die versteckten App-Daten. Tu
+das, bevor du dich abmeldest. Um den Zugriff zu beenden, wähle in OTB «Sign Out»
+oder entferne OTB in deinem Google-Konto unter
+[Verbindungen zu Drittanbietern](https://myaccount.google.com/connections). Die
+Bücher auf deinen Geräten bleiben in beiden Fällen erhalten.
+
+**Fehlerberichte (Android, freiwillig).** Wenn du «Report a Problem» wählst,
+bereitet OTB in deiner Mail-App eine E-Mail an uns vor. Der angehängte Bericht
+enthält die App-Version, dein Telefonmodell, Fehlermeldungen und was die App
+gerade anzeigte (etwa den Namen des Buchs und die aktuelle Variante), aber weder
+deine Bücher noch deine Notizen. Du kannst ihn vorher lesen, und gesendet wird
+nur, wenn du die E-Mail selbst abschickst. Wir sehen dann deine E-Mail-Adresse,
+verwenden sie und den Bericht nur, um das Problem zu bearbeiten, und löschen
+beides, sobald es nicht mehr gebraucht wird.
+
+**Datensicherung und Deinstallation unter Android.** Ist die Datensicherung deines
+Telefons eingeschaltet, kann Android die Daten der App in die Sicherung in deinem
+Google-Konto aufnehmen. Wenn du die App deinstallierst, werden ihre Bücher vom
+Telefon gelöscht. Abgeglichene Kopien in deinem Google Drive werden dadurch nicht
+gelöscht.
+
+Fragen: info@gambitgear.ch

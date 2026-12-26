@@ -79,6 +79,7 @@ chaquopy {
         buildPython("/usr/bin/python3.12")
         pip {
             install("chess==1.10.0")  // newest 1.x on the Chaquopy index
+            install("certifi")  // the certificates for HTTPS (Sync Books)
         }
     }
     sourceSets {
@@ -91,4 +92,9 @@ chaquopy {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Sync Books: Google's sign-in sheet for the Drive folder (MainActivity, "otb/google")
+    implementation("com.google.android.gms:play-services-auth:21.6.0")
 }

@@ -11,6 +11,24 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
   format, class `Book`: moves per position, transpositions, build mode,
   deleting, PGN import, search). Depends only on python-chess, so other front
   ends (e.g. an Android app) can share it. Keep Qt out of it.
+- `core/otb_sync.py` – Sync Books: three-way merge of book and notes against
+  the last synced copy, stored in the user's Google Drive (hidden
+  appDataFolder, scope drive.appdata, Drive v3 REST with stdlib urllib).
+  Used by the desktop and, through the bridge, by Android. Qt-free like
+  the core; ship it wherever `otb_core.py` goes (snap, Windows build).
+  Sign-in: desktop via the browser and a loopback port (`browser_sign_in`,
+  OAuth client "desktop"); Android via Google Play Services
+  (`MainActivity`, channel "otb/google", OAuth "Android" clients matched by
+  package name + signing key SHA-1), without Play Services via the
+  device-code flow (client "device", type "TVs and Limited Input devices",
+  not created yet); the client IDs are in `CLIENTS`.
+  The client secrets are never committed: `google_secrets.json` in the root
+  (ignored by Git), for the Windows build the GitHub repository secret
+  `GOOGLE_DESKTOP_SECRET`; without them only the sign-in fails.
+  The merge rules are described in the module docstring and in the README's
+  Sync Books paragraph, and pinned down by `tests/test_sync.py`
+  (`MergeTest`, `DeletedLineTest`, …). When a merge rule changes, update
+  all three.
 - `data/openings.tsv` – opening names (ECO, name, position) from Lichess'
   chess-openings (CC0), read by `OpeningNames` in the core; the Android
   build packs it next to the Python bridge (Chaquopy source dir)

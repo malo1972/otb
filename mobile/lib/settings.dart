@@ -79,6 +79,17 @@ class Settings {
   bool get noteTipShown => _prefs.getBool('note_tip_shown') ?? false;
   set noteTipShown(bool v) => _prefs.setBool('note_tip_shown', v);
 
+  /// Sync Books: the Google sign-in (a refresh token for OTB's hidden
+  /// folder in the user's Drive); empty when not signed in.
+  String get googleToken => _prefs.getString('google_refresh_token') ?? '';
+  set googleToken(String v) => _prefs.setString('google_refresh_token', v);
+
+  /// Signed in through Google Play Services (the tokens stay with them).
+  bool get googlePlay => _prefs.getBool('google_play') ?? false;
+  set googlePlay(bool v) => _prefs.setBool('google_play', v);
+
+  bool get googleSignedIn => googlePlay || googleToken.isNotEmpty;
+
   String? get session => _prefs.getString('session');
   set session(String? v) => v == null ? _prefs.remove('session') : _prefs.setString('session', v);
 }

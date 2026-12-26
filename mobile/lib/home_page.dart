@@ -4,6 +4,7 @@
 // board from chessground), book-move strip, and two rows of buttons below.
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io' as io;
 
@@ -16,6 +17,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'about.dart';
 import 'arrows.dart';
@@ -70,6 +72,10 @@ const _trainTextColor = Color(0xFF8CC060);
 
 /// Train mode: a right move gets a green check mark, a wrong one a red cross.
 const _rightColor = Color(0xFF22AD38);
+
+/// Stars: the star button, the frames of star lines in the book strip,
+/// Train Star's mark (as the desktop's star).
+const _starColor = starColor;
 const _wrongColor = Color(0xFFE05555);
 
 /// A plain white or black disc for the White and the Black book, the same
@@ -150,7 +156,7 @@ class _HomePageState extends State<HomePage> {
   _Mode _mode = _Mode.view;
   bool get _buildMode => _mode == _Mode.build;
   bool get _viewMode => _mode == _Mode.view;
-  bool get _trainMode => _mode == _Mode.train;
+  bool get _trainMode => _mode == _Mode.train || _mode == _Mode.trainStar;
 
   /// The transposition area below the board, while it is open.
   ({List<MoveOrder> orders, bool truncated})? _transpositions;
@@ -159,6 +165,11 @@ class _HomePageState extends State<HomePage> {
   late final ChessboardController _board = ChessboardController(game: _game());
 
   late final AppLifecycleListener _lifecycle;
+
+  /// Sync Books: shown under the book's name; null when not signed in.
+  _SyncState? _syncState;
+  String _syncStamps = ''; // _currentStamps() after the last sync
+  Timer? _syncWatch;
 
   @override
   void initState() {
@@ -177,8 +188,15 @@ class _HomePageState extends State<HomePage> {
     _noteFocus.addListener(() {
       if (mounted && _layout.oneLineNote) setState(() {});
     });
+    // signed in to Google Drive: the books are synced first, then opened
+    _syncState = settings.googleSignedIn ? _SyncState.unsynced : null;
+    _syncWatch = Timer.periodic(const Duration(seconds: 2), (_) => _checkSynced());
     final side = settings.activeBook;
-    if (side != null && _hasBook(side)) _activate(side).then((_) => _restoreSession(side));
+    if (side != null && _hasBook(side)) {
+      (settings.googleSignedIn ? _syncBooks(quiet: true, reactivate: false) : Future<void>.value())
+          .then((_) => _activate(side))
+          .then((_) => _restoreSession(side));
+    }
     // after a crash or an error: offer to send a report
     if (Diagnostics.reportPending) WidgetsBinding.instance.addPostFrameCallback((_) => _offerReport());
   }
@@ -255,6 +273,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _syncWatch?.cancel();
     _lifecycle.dispose();
     _autoplay?.cancel();
     _engine?.dispose();
@@ -287,6 +306,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _ply = ply);
     _board.updatePosition(_game());
     _loadBookMoves();
+    _loadStar();
     if (_engineOn && _autoplay == null) _analyse(); // no engine while replaying
   }
 
@@ -394,6 +414,40 @@ class _HomePageState extends State<HomePage> {
       _selected = 0;
       _transpositionPlies = transpositions;
     });
+  }
+
+  // --- stars -----------------------------------------------------------
+
+  /// The star of the move that led to the position on the board.
+  StarState _star = const StarState();
+  int _starRequest = 0;
+
+  Future<void> _loadStar() async {
+    final request = ++_starRequest;
+    final star = _activeBook == null || _ply == 0
+        ? const StarState()
+        : await CoreBridge.starState(_line.sublist(0, _ply));
+    if (request == _starRequest && mounted) setState(() => _star = star);
+  }
+
+  /// The star button: stars the move that led to the position, or takes
+  /// its star away (any mode).
+  Future<void> _toggleStar() async {
+    if (_activeBook == null) return;
+    if (_ply == 0) {
+      _message('Play a move first: the star marks the move that led here');
+      return;
+    }
+    if (!_star.book) {
+      _message('Not a book move: only book moves get a star');
+      return;
+    }
+    final star = await CoreBridge.toggleStar(_line.sublist(0, _ply));
+    if (!mounted) return;
+    ++_starRequest;
+    setState(() => _star = star);
+    Diagnostics.log('Star ${star.own ? 'set' : 'removed'} at ply $_ply');
+    if (!_trainMode) _loadBookMoves(); // the golden frames
   }
 
   // --- autoplay --------------------------------------------------------
@@ -703,6 +757,243 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  // --- sync --------------------------------------------------------------
+
+  /// Sync Books' Google Drive: signs in or out. True when signed in
+  /// afterwards. With Google Play Services, Google's sheet asks once
+  /// (one tap); without them (devices without Google), the code sign-in:
+  /// the code is copied, google.com/device opened, the dialog waits.
+  Future<bool> _googleDrive() async {
+    if (settings.googleSignedIn) {
+      final out = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          icon: const Icon(Icons.cloud_done_outlined),
+          title: const Text('Google Drive'),
+          content: const Text(
+            'Signed in: your books are synced with your Google Drive. '
+            'OTB uses only a hidden folder of its own there.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign Out')),
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Close')),
+          ],
+        ),
+      );
+      if (out == true) {
+        await _signOut();
+        if (mounted) setState(() => _syncState = null);
+      }
+      return settings.googleSignedIn;
+    }
+    if (await GoogleAuth.available()) {
+      if (!mounted) return false;
+      // what OTB may see, before Google's sheet asks for access
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          icon: const Icon(Icons.cloud_outlined),
+          title: const Text('Sync with Google Drive'),
+          content: const SingleChildScrollView(child: _DrivePrivacy()),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Continue')),
+          ],
+        ),
+      );
+      if (go != true) return false;
+      try {
+        final token = await GoogleAuth.authorize();
+        if (token == null) return false; // cancelled
+        settings.googlePlay = true;
+        if (mounted) setState(() => _syncState ??= _SyncState.unsynced);
+        return true;
+      } on PlatformException catch (error) {
+        Diagnostics.log('Google sign-in: ${error.code} ${error.message}');
+        _message("Google sign-in didn't work: ${error.message}");
+        return false;
+      }
+    }
+    if (!mounted) return false;
+    final token = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) => const _GoogleSignInDialog(),
+    );
+    if (token == null || token.isEmpty) return false;
+    settings.googleToken = token;
+    if (mounted) setState(() => _syncState ??= _SyncState.unsynced);
+    return true;
+  }
+
+  /// Withdraws OTB's access at Google and forgets the sign-in here
+  /// (offline: forgotten here anyway).
+  Future<void> _signOut() async {
+    final refresh = settings.googleToken;
+    final play = settings.googlePlay;
+    settings.googleToken = '';
+    settings.googlePlay = false;
+    if (mounted) setState(() {});
+    try {
+      if (refresh.isNotEmpty) await CoreBridge.signOut(refresh);
+      if (play) {
+        final token = await GoogleAuth.authorize(interactive: false);
+        if (token != null) {
+          await CoreBridge.signOut(token);
+          await GoogleAuth.clearToken(token);
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// The device's book and the one on Google Drive are not known to be the
+  /// same book: the user chooses "merge", "mine" or "theirs"; null skips it.
+  Future<String?> _askSyncDecision(String name, SyncAnswer answer) => showDialog<String>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text('Sync $name'),
+      content: Text(
+        '${answer.text}\n\n'
+        '${answer.canMerge ? 'Merge both: all moves and notes of both copies in one book.\n' : ''}'
+        "Keep mine: this device's book replaces the one on Google Drive.\n"
+        "Take Drive's: the book on Google Drive replaces this device's.",
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Skip')),
+        if (answer.canMerge) TextButton(onPressed: () => Navigator.pop(dialog, 'merge'), child: const Text('Merge')),
+        TextButton(onPressed: () => Navigator.pop(dialog, 'mine'), child: const Text('Keep Mine')),
+        TextButton(onPressed: () => Navigator.pop(dialog, 'theirs'), child: const Text("Take Drive's")),
+      ],
+    ),
+  );
+
+  /// Syncs the White and the Black book with Google Drive, then reopens
+  /// the open book as merged ([reactivate]). Not signed in yet: signs in
+  /// first. [quiet] (at startup): only when signed in, no sheets, dialogs
+  /// or messages -- the book button tells the outcome, and a question
+  /// about a book waits for a sync by hand.
+  Future<void> _syncBooks({bool quiet = false, bool reactivate = true}) async {
+    if (_syncState == _SyncState.syncing) return;
+    if (!settings.googleSignedIn && (quiet || !await _googleDrive())) return;
+    if (!settings.googleSignedIn || !mounted) return;
+    var token = settings.googleToken;
+    var kind = 'device';
+    if (settings.googlePlay) {
+      kind = 'access';
+      try {
+        token = await GoogleAuth.authorize(interactive: !quiet) ?? ''; // no sheet once allowed
+      } on PlatformException catch (error) {
+        Diagnostics.log('Google sign-in: ${error.code} ${error.message}');
+        if (mounted) setState(() => _syncState = _SyncState.unsynced);
+        if (!quiet) _message("Google sign-in didn't work: ${error.message}");
+        return;
+      }
+      if (token.isEmpty || !mounted) return;
+    }
+    _flushNote(); // the note being written goes along
+    Diagnostics.log('Sync books${quiet ? ' (startup)' : ''}');
+    setState(() {
+      _syncState = _SyncState.syncing;
+      _opening = true;
+    });
+    final stateDir = '${(await getApplicationSupportDirectory()).path}/sync';
+    final lines = <String>[];
+    var failed = false;
+    var offline = false;
+    var skipped = false;
+    try {
+      for (final side in BookSide.values) {
+        if (!_hasBook(side)) continue;
+        final name = settings.bookName(side) ?? '${side.name}.bin';
+        var decision = '';
+        while (true) {
+          final answer = await CoreBridge.syncBook(token, kind, stateDir, settings.bookPath(side)!, name, decision);
+          if (answer.status == 'decide' && mounted) {
+            if (quiet) {
+              skipped = true;
+              break;
+            }
+            setState(() => _opening = false);
+            final choice = await _askSyncDecision(name, answer);
+            if (choice == null) {
+              lines.add('$name: skipped');
+              skipped = true;
+              break;
+            }
+            decision = choice;
+            setState(() => _opening = true);
+            continue;
+          }
+          lines.add(answer.text);
+          failed |= answer.status != 'ok';
+          offline |= answer.status == 'offline';
+          if (answer.status == 'signed_out') {
+            // sign in again next time
+            if (kind == 'access') {
+              settings.googlePlay = false;
+              await GoogleAuth.clearToken(token);
+            } else {
+              settings.googleToken = '';
+            }
+          }
+          break;
+        }
+        if (offline || !settings.googleSignedIn) break;
+      }
+    } catch (error) {
+      lines.add('$error');
+      failed = true;
+    }
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      _syncState = !settings.googleSignedIn
+          ? null
+          : offline
+          ? _SyncState.offline
+          : failed || skipped
+          ? _SyncState.unsynced
+          : _SyncState.synced;
+    });
+    if (_syncState == _SyncState.synced) _syncStamps = _currentStamps();
+    final active = _activeBook;
+    if (reactivate && active != null) await _activate(active); // the book as merged
+    if (!mounted || quiet) return;
+    if (failed) {
+      await showDialog<void>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          icon: const Icon(Icons.sync_problem),
+          title: const Text('Sync Books'),
+          content: Text(lines.join('\n')),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('OK'))],
+        ),
+      );
+    } else if (lines.isEmpty && !skipped) {
+      _message('No books to sync');
+    }
+  }
+
+  /// Whether the books changed since the last sync: when the White and
+  /// Black books and their notes were last written.
+  String _currentStamps() => [
+    for (final side in BookSide.values)
+      if (_hasBook(side))
+        for (final path in [settings.bookPath(side)!, _notesPath(settings.bookPath(side)!)])
+          io.File(path).existsSync() ? io.File(path).lastModifiedSync().microsecondsSinceEpoch : 0,
+  ].join(',');
+
+  /// The notes file of a book file (as otb_core.notes_path).
+  static String _notesPath(String bookPath) =>
+      '${bookPath.toLowerCase().endsWith('.bin') ? bookPath.substring(0, bookPath.length - 4) : bookPath}.notes.json';
+
+  /// Synced: becomes unsynced once a book or its notes change.
+  void _checkSynced() {
+    if (_syncState == _SyncState.synced && _currentStamps() != _syncStamps && mounted) {
+      setState(() => _syncState = _SyncState.unsynced);
+    }
   }
 
   /// Reset Training Progress: after asking, every move's mastery in the open
@@ -1141,7 +1432,7 @@ class _HomePageState extends State<HomePage> {
     final wasTraining = _trainMode;
     setState(() => _mode = mode);
     _loadNote();
-    if (mode == _Mode.train) {
+    if (mode == _Mode.train || mode == _Mode.trainStar) {
       _startTraining();
       return;
     }
@@ -1171,6 +1462,10 @@ class _HomePageState extends State<HomePage> {
   int _markCount = 0; // a newer mark is not cleared by an older one's timer
   bool _hint = false; // arrows for the user's book moves
   int _trainRun = 0; // steps of an older run (mode left, book switched) are dropped
+  bool _hasStars = true; // the book has star lines (Train Star mode)
+  bool _starFound = false; // this training line found its star move: the star button is lime
+  bool _starFlash = false; // the big star on the board
+  int _starFlashCount = 0; // a newer flash is not ended by an older one's timer
 
   /// The user plays the side of the open book, the app the other side.
   Side get _userSide => _activeBook == BookSide.black ? Side.black : Side.white;
@@ -1190,9 +1485,14 @@ class _HomePageState extends State<HomePage> {
       _feedback = null;
       _mark = null;
       _hint = false;
+      _starFound = false;
     });
     _board.updatePosition(_game());
-    await CoreBridge.trainStart(_line.sublist(0, _ply), _activeBook!.marker);
+    _hasStars = await CoreBridge.trainStart(
+      _line.sublist(0, _ply),
+      _activeBook!.marker,
+      starOnly: _mode == _Mode.trainStar,
+    );
     if (run == _trainRun && mounted) _trainStep(run);
   }
 
@@ -1212,6 +1512,8 @@ class _HomePageState extends State<HomePage> {
       _hintMoves = [];
       _feedback = null;
       _hint = false;
+      _starFound = false;
+      _starFlash = false;
     });
   }
 
@@ -1271,7 +1573,10 @@ class _HomePageState extends State<HomePage> {
     if (run != _trainRun || !mounted) return;
     await CoreBridge.trainRestart();
     if (run != _trainRun || !mounted) return;
-    setState(() => _cutLine(_trainStart));
+    setState(() {
+      _cutLine(_trainStart);
+      _starFound = false;
+    });
     _goTo(_trainStart);
     _trainStep(run);
   }
@@ -1286,7 +1591,7 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     _checking = true;
-    final right = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
+    final (:right, :star) = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
     if (run != _trainRun || !mounted) return;
     if (!right) {
       // the wrong move stays on the board for a moment, with a red cross;
@@ -1316,11 +1621,26 @@ class _HomePageState extends State<HomePage> {
       _hint = false;
     });
     _append(move);
+    if (star) _foundStar();
     final count = _showMark(move.to, right: true);
     await Future<void>.delayed(const Duration(milliseconds: 800));
     if (run != _trainRun || !mounted) return;
     if (count == _markCount) setState(() => _mark = null);
     _trainStep(run);
+  }
+
+  /// The user found the first move of a star line: a big star in the
+  /// middle of the board for a second, and the star button lime and
+  /// glowing for the rest of the training line.
+  void _foundStar() {
+    final count = ++_starFlashCount;
+    setState(() {
+      _starFlash = true;
+      _starFound = true;
+    });
+    Future<void>.delayed(const Duration(milliseconds: 1000), () {
+      if (mounted && count == _starFlashCount) setState(() => _starFlash = false);
+    });
   }
 
   int _showMark(Square square, {required bool right}) {
@@ -1342,7 +1662,15 @@ class _HomePageState extends State<HomePage> {
     final dim = Theme.of(context).hintColor;
     final (IconData? icon, Color color, String text) = switch (_feedback) {
       _Feedback.complete => (Icons.check_circle, _rightColor, 'Line complete'),
-      _Feedback.noMoves => (null, dim, 'No book moves from here'),
+      _Feedback.noMoves => (
+        null,
+        dim,
+        _mode != _Mode.trainStar
+            ? 'No book moves from here'
+            : _hasStars
+            ? 'No star lines from here'
+            : 'No star lines yet: tap the star on a move',
+      ),
       null => (null, dim, _yourTurn ? 'Your move' : ''),
     };
     return SizedBox(
@@ -1862,6 +2190,15 @@ class _HomePageState extends State<HomePage> {
         },
       ),
       ListTile(
+        leading: const Icon(Icons.swap_vert),
+        title: const Text('Flip Board'),
+        subtitle: Text('${_orientation == Side.white ? 'White' : 'Black'} at the bottom'),
+        onTap: () {
+          _closeMenu();
+          _flip();
+        },
+      ),
+      ListTile(
         leading: const Icon(Icons.file_upload_outlined),
         title: const Text('Import PGN'),
         subtitle: Text(_buildMode ? 'Adds the games of a PGN file to the book' : 'In build mode'),
@@ -1921,11 +2258,11 @@ class _HomePageState extends State<HomePage> {
       ListTile(
         leading: Icon(mode == _mode ? Icons.radio_button_checked : Icons.radio_button_unchecked),
         title: Text(
-          mode.label,
+          mode.star ? 'Train Star' : mode.label,
           style: TextStyle(color: mode.color, fontWeight: FontWeight.bold),
         ),
         subtitle: Text(mode.description),
-        trailing: mode.icon(),
+        trailing: mode.icon(size: mode.star ? 34 : null), // the star needs room for the dumbbell
         onTap: () {
           _closeMenu();
           _setMode(mode);
@@ -1963,6 +2300,25 @@ class _HomePageState extends State<HomePage> {
       onTap: () {
         _closeMenu();
         _resetMastery();
+      },
+    ),
+    ListTile(
+      leading: const Icon(Icons.sync),
+      title: const Text('Sync Books'),
+      subtitle: Text(settings.googleSignedIn ? 'With your Google Drive' : 'Sign in with Google first'),
+      enabled: _activeBook != null,
+      onTap: () {
+        _closeMenu();
+        _syncBooks();
+      },
+    ),
+    ListTile(
+      leading: const Icon(Icons.cloud_outlined),
+      title: const Text('Google Drive'),
+      subtitle: Text(settings.googleSignedIn ? 'Signed in · sign out' : 'Not signed in'),
+      onTap: () {
+        _closeMenu();
+        _googleDrive();
       },
     ),
     ListTile(
@@ -2026,7 +2382,7 @@ class _HomePageState extends State<HomePage> {
       colorScheme: switch (_mode) {
         _Mode.view => ChessboardColorScheme.blue,
         _Mode.build => _buildColorScheme,
-        _Mode.train => _trainColorScheme,
+        _Mode.train || _Mode.trainStar => _trainColorScheme,
       },
       enableCoordinates: coords == Coordinates.inside,
       animationDuration: settings.animationSpeed.animation,
@@ -2060,6 +2416,23 @@ class _HomePageState extends State<HomePage> {
         // no arrows while replaying
         if (_autoplay == null) BoardArrows(arrows: arrows, size: size, orientation: _orientation),
         if (_trainMode && _mark != null) _moveMark(_mark!, size),
+        // train mode: the first move of a star line found
+        Positioned.fill(
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _starFlash ? 1 : 0,
+              duration: const Duration(milliseconds: 200),
+              child: Center(
+                child: Icon(
+                  Icons.star,
+                  size: size * 0.5,
+                  color: _starColor,
+                  shadows: const [Shadow(color: Color(0x99000000), blurRadius: 18, offset: Offset(0, 4))],
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
     if (coords != Coordinates.outside) return board(width);
@@ -2184,17 +2557,34 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
-    // a symbol and a text that is cut with "…" when the field is too narrow
-    Widget content(Widget symbol, String text, TextStyle style) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        symbol,
-        SizedBox(width: size * 0.35),
-        Flexible(
-          child: Text(text, style: style, overflow: TextOverflow.ellipsis, maxLines: 1, softWrap: false),
-        ),
-      ],
-    );
+    // a symbol and a text that is cut with "…" when the field is too
+    // narrow; [trailing] after the text (Train Star's star); [second]: a
+    // second, smaller line under the text (the book's sync state)
+    Widget content(Widget symbol, String text, TextStyle style, {Widget? trailing, String? second}) {
+      Widget line(String t, TextStyle st) =>
+          Text(t, style: st, overflow: TextOverflow.ellipsis, maxLines: 1, softWrap: false);
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          symbol,
+          SizedBox(width: size * 0.35),
+          Flexible(
+            child: second == null
+                ? line(text, style)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      line(text, style.copyWith(fontSize: size * 0.8, height: 1.15)),
+                      line(second, style.copyWith(fontSize: size * 0.7, height: 1.15, color: const Color(0x99FFFFFF))),
+                    ],
+                  ),
+          ),
+          if (trailing != null) ...[SizedBox(width: size * 0.25), trailing],
+        ],
+      );
+    }
+
     const gap = SizedBox(width: 8);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -2213,7 +2603,8 @@ class _HomePageState extends State<HomePage> {
                         _menuPage = _MenuPage.mode;
                       }),
                       child: content(
-                        _mode.icon(size: size * 1.25),
+                        // Train Star's symbol, the dumbbell in a star, a bit larger
+                        _mode.icon(size: size * (_mode.star ? 1.7 : 1.25)),
                         _mode.label,
                         TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
                       ),
@@ -2254,9 +2645,12 @@ class _HomePageState extends State<HomePage> {
                       onTap: () =>
                           target != null ? _activate(target) : _message('Import a White and a Black book first'),
                       child: content(
-                        _SideBook(side: book, size: size * 1.25),
+                        // signed in to Google Drive: the sync state below the
+                        // name, the book symbol smaller to make room
+                        _SideBook(side: book, size: size * (_syncState == null ? 1.25 : 1.0)),
                         _shortBookName(settings.bookName(book) ?? book.marker),
                         TextStyle(fontSize: size, color: const Color(0xCCFFFFFF)),
+                        second: _syncState?.label,
                       ),
                     ),
             ),
@@ -2459,7 +2853,7 @@ class _HomePageState extends State<HomePage> {
   /// Three rows of big buttons in a grid of four, menu, back and forward
   /// nearest the thumb:
   ///   -  -  edit weight  delete     (in build mode; transpositions: the mark in the notation line)
-  ///   engine  flip  |<  >|
+  ///   engine  star  |<  >|
   ///   menu  play  <  >
   /// Each button shows its touch area as an anthracite rounded field.
   Widget _buttons() {
@@ -2498,8 +2892,10 @@ class _HomePageState extends State<HomePage> {
                 iconSize: _Layout.icon,
                 tooltip: tooltip,
                 icon: icon,
-                color: color,
                 style: IconButton.styleFrom(
+                  // active symbols white (or their own color, e.g. lime when
+                  // switched on), passive ones greyed out as by default
+                  foregroundColor: color ?? Colors.white,
                   backgroundColor: _buttonColor,
                   disabledBackgroundColor: _buttonColorDisabled,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -2526,7 +2922,19 @@ class _HomePageState extends State<HomePage> {
                 train ? null : _toggleEngine,
                 color: _engineOn ? lime : null,
               ),
-              button(const Icon(Icons.swap_vert), 'Flip Board', _flip),
+              // the star of the move that led here: solid (starred), golden
+              // and hollow (on a star line), white on grey (neither)
+              // on a star line: lime and glowing, as the buttons that are
+              // switched on; solid on the starred move itself
+              button(
+                Glow(
+                  on: _starFound || _star.own || _star.line,
+                  child: Icon(_star.own ? Icons.star : Icons.star_border),
+                ),
+                _star.own ? 'Remove Star' : 'Star This Move',
+                _activeBook == null ? null : _toggleStar,
+                color: _starFound || _star.own || _star.line ? lime : null,
+              ),
               button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
               button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length)),
             ],
@@ -2550,9 +2958,10 @@ class _HomePageState extends State<HomePage> {
                 )
               else
                 button(
-                  Icon(_autoplay != null ? Icons.stop : Icons.play_arrow),
+                  Glow(on: _autoplay != null, child: Icon(_autoplay != null ? Icons.stop : Icons.play_arrow)),
                   _autoplay != null ? 'Stop' : 'Play Current Line',
                   _line.isEmpty ? null : _togglePlayLine,
+                  color: _autoplay != null ? lime : null,
                 ),
               button(const Icon(Icons.chevron_left), 'Back', atStart ? null : () => go(back())),
               button(const Icon(Icons.chevron_right), 'Forward', atEnd ? null : () => go(forward())),
@@ -2571,17 +2980,92 @@ enum _MenuPage { main, books, settings, mode }
 enum _Mode {
   view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
   build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
-  train('Train', 'Play your book moves from memory', null, _trainTextColor);
+  train('Train', 'Play your book moves from memory', null, _trainTextColor),
+  trainStar('Train', 'Train only your star lines', null, _trainTextColor, star: true);
 
-  const _Mode(this.label, this.description, this._icon, this.color);
+  const _Mode(this.label, this.description, this._icon, this.color, {this.star = false});
   final String label;
   final String description;
   final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
 
+  /// Train Star: a golden star after the label.
+  final bool star;
+
   /// The mode's symbol in its color.
-  Widget icon({double? size}) =>
-      _icon != null ? Icon(_icon, size: size, color: color) : PathIcon(exerciseSymbol, size: size, color: color);
+  Widget icon({double? size}) => _icon != null
+      ? Icon(_icon, size: size, color: color)
+      : star
+      ? _StarredDumbbell(size: size ?? 24, color: color)
+      : PathIcon(exerciseSymbol, size: size, color: color);
+}
+
+/// Train Star's symbol: the dumbbell inside a hollow gold star.
+class _StarredDumbbell extends StatelessWidget {
+  const _StarredDumbbell({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: Stack(
+      children: [
+        Positioned.fill(child: CustomPaint(painter: _StarOutline(_starColor))),
+        // in the star's body, a little below the middle
+        Align(
+          alignment: const Alignment(0, 0.16),
+          child: PathIcon(exerciseSymbol, size: size * 0.47, color: color),
+        ),
+      ],
+    ),
+  );
+}
+
+/// A five-pointed star's outline, thin, so the inside has room.
+class _StarOutline extends CustomPainter {
+  const _StarOutline(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final outer = size.width / 2;
+    final inner = outer * 0.5; // a fuller star than the classic 0.38: room inside
+    final center = Offset(size.width / 2, size.height * 0.54);
+    final path = Path();
+    for (var i = 0; i < 10; i++) {
+      final radius = i.isEven ? outer : inner;
+      final angle = -math.pi / 2 + i * math.pi / 5;
+      final point = center + Offset(math.cos(angle) * radius, math.sin(angle) * radius);
+      i == 0 ? path.moveTo(point.dx, point.dy) : path.lineTo(point.dx, point.dy);
+    }
+    path.close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.width * 0.065
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_StarOutline old) => old.color != color;
+}
+
+/// Sync Books' state, under the book's name in the book button.
+enum _SyncState {
+  syncing('Syncing…'),
+  synced('Synced'),
+  unsynced('Unsynced'),
+  offline('Offline');
+
+  const _SyncState(this.label);
+  final String label;
 }
 
 /// What train mode shows below the board for a moment.
@@ -2802,4 +3286,147 @@ class _MarkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_MarkPainter old) => old.right != right;
+}
+
+/// What Sync Books does and what OTB can see of the user's Drive (the
+/// same text as the desktop's Google Drive dialog).
+class _DrivePrivacy extends StatelessWidget {
+  const _DrivePrivacy();
+
+  @override
+  Widget build(BuildContext context) => const Text.rich(
+    TextSpan(
+      children: [
+        TextSpan(text: 'Sync Books keeps your White and Black books the same on all your devices.\n\n'),
+        TextSpan(
+          text: 'Your Drive stays private. ',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        TextSpan(
+          text:
+              "OTB can't see your files, photos or emails. Google gives it one hidden folder, just for your "
+              'chess books. You can sign out at any time, and your books stay on this device.\n\n'
+              "Google will ask you to allow access to OTB's own data: that is this folder.",
+        ),
+      ],
+    ),
+  );
+}
+
+/// Google's device sign-in: shows the code, copies it and opens
+/// google.com/device, then asks Google every few seconds whether the user
+/// has allowed access. Pops the refresh token, or null when cancelled.
+class _GoogleSignInDialog extends StatefulWidget {
+  const _GoogleSignInDialog();
+
+  @override
+  State<_GoogleSignInDialog> createState() => _GoogleSignInDialogState();
+}
+
+class _GoogleSignInDialogState extends State<_GoogleSignInDialog> {
+  SignInCode? _code;
+  String? _problem;
+  Timer? _timer;
+  bool _polling = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _start() async {
+    setState(() {
+      _code = null;
+      _problem = null;
+    });
+    try {
+      final code = await CoreBridge.signInStart();
+      if (!mounted) return;
+      if (code.error != null) {
+        setState(() => _problem = code.error);
+        return;
+      }
+      setState(() => _code = code);
+      final deadline = DateTime.now().add(Duration(seconds: code.expiresIn));
+      _timer = Timer.periodic(Duration(seconds: code.interval), (_) => _poll(code, deadline));
+      _openPage();
+    } catch (error) {
+      if (mounted) setState(() => _problem = '$error');
+    }
+  }
+
+  Future<void> _poll(SignInCode code, DateTime deadline) async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      if (DateTime.now().isAfter(deadline)) throw 'The code has expired. Please sign in again.';
+      final token = await CoreBridge.signInPoll(code.deviceCode);
+      if (token != null && mounted) {
+        _timer?.cancel();
+        Navigator.pop(context, token);
+      }
+    } catch (error) {
+      _timer?.cancel();
+      if (mounted) setState(() => _problem = error is PlatformException ? '${error.message}' : '$error');
+    } finally {
+      _polling = false;
+    }
+  }
+
+  void _openPage() {
+    final code = _code;
+    if (code == null) return;
+    Clipboard.setData(ClipboardData(text: code.userCode));
+    launchUrl(Uri.parse(code.verificationUrl), mode: LaunchMode.externalApplication);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final code = _code;
+    final theme = Theme.of(context);
+    return AlertDialog(
+      icon: const Icon(Icons.cloud_outlined),
+      title: const Text('Sign In with Google'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const _DrivePrivacy(),
+          const SizedBox(height: 16),
+          if (_problem != null)
+            Text(_problem!, style: TextStyle(color: theme.colorScheme.error))
+          else if (code == null)
+            const Center(child: CircularProgressIndicator())
+          else ...[
+            Text('Enter this code at ${code.verificationUrl.replaceFirst('https://', '')} and allow OTB access:'),
+            const SizedBox(height: 12),
+            Center(
+              child: SelectableText(
+                code.userCode,
+                style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold, letterSpacing: 3),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'The code is copied: paste it on the page. This dialog closes by itself when you are done.',
+              style: TextStyle(color: theme.hintColor),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        if (_problem != null) TextButton(onPressed: _start, child: const Text('Try Again')),
+        if (code != null && _problem == null) TextButton(onPressed: _openPage, child: const Text('Open Page')),
+      ],
+    );
+  }
 }

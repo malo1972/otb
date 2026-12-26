@@ -5,6 +5,9 @@ adopt-info: otb
 base: core24
 grade: stable
 confinement: strict
+# lzo instead of the default xz: a somewhat larger download, but the first
+# engine start after a reboot does not wait seconds for Stockfish to unpack
+compression: lzo
 contact: https://github.com/malo1972/otb/issues
 issues: https://github.com/malo1972/otb/issues
 source-code: https://github.com/malo1972/otb
@@ -22,6 +25,8 @@ apps:
     plugs:
       - home             # books, PGN files and Documents/OTB in the real home folder
       - removable-media  # books on USB sticks (connect by hand: snap connect ...)
+      - network          # Sync Books: the user's Google Drive
+      - network-bind     # Google sign-in: the browser hands the answer back on 127.0.0.1
 
 parts:
   # Python dependencies only. The PyQt6 wheels bring their own Qt.
@@ -93,7 +98,9 @@ parts:
     plugin: nil
     source: .
     override-build: |
-      install -Dm644 otb.py core/otb_core.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
+      install -Dm644 otb.py core/otb_core.py core/otb_sync.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
+      # Sync Books' Google client secret, not in Git; without it no sync
+      [ ! -f google_secrets.json ] || install -Dm644 google_secrets.json -t "$CRAFT_PART_INSTALL/otb"
       install -Dm644 data/openings.tsv -t "$CRAFT_PART_INSTALL/otb/data"
       install -Dm644 packaging/linux/ch.gambitgear.OTB.metainfo.xml \
         -t "$CRAFT_PART_INSTALL/usr/share/metainfo"
