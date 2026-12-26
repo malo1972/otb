@@ -74,6 +74,10 @@
           devices; the one you pick is copied here with its notes and stays in
           sync. OTB offers the list when you sign in on a computer without
           books.</li>
+          <li>Train Star asks your starred lines in turn, so all of them come up
+          equally often.</li>
+          <li>Build mode also saves the moves leading to the one you play, if
+          they are not in the book yet.</li>
           <li>OTB warns before an empty book replaces one on Google Drive, and
           no longer uploads empty books.</li>
         </ul>

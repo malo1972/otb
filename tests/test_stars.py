@@ -178,3 +178,71 @@ class StarOnlyTest(StarTestCase):
     def test_without_stars_nothing_to_train(self):
         self.assertFalse(self.book.has_stars())
         self.assertTrue(self.session().is_complete())
+
+
+class StarRotationTest(StarTestCase):
+    """Train Star asks every star equally often, whatever the weights."""
+
+    def setUp(self):
+        super().setUp()
+        for line in ("e4 e5 Bc4 Nf6", "e4 c5 Nc3 Nc6", "e4 e6 d4 d5"):
+            board = chess.Board()
+            for san in line.split():
+                self.book.add_move(board, board.parse_san(san))
+                board.push_san(san)
+        self.entry("e4", "e5").weight = 500  # a main line, far ahead
+        self.stars = [("e4 e5", "Bc4"), ("e4 c5", "Nc3"), ("e4 e6", "d4")]
+        for line, san in self.stars:
+            self.star(line, san)
+
+    def passed(self, session, line_moves):
+        """Plays one line, the user's moves from line_moves (reply -> move)."""
+        played = []
+        while not session.is_complete():
+            if session.user_to_move():
+                move = session.board.parse_san(line_moves[played[-1]] if played else "e4")
+                played.append(session.board.san(move))
+                self.assertTrue(session.answer(move))
+            else:
+                before = session.board.copy()
+                played.append(before.san(session.opponent_move()))
+            if len(played) == 3:
+                break
+        return played[1]
+
+    def test_every_star_in_turn(self):
+        session = fmt.TrainingSession(self.book, chess.WHITE, chess.Board(), DAY, random.Random(1), star_only=True)
+        answers = {"e5": "Bc4", "c5": "Nc3", "e6": "d4"}
+        asked = []
+        for _ in range(12):
+            asked.append(self.passed(session, answers))
+            session.restart()
+        for i in range(0, 12, 3):
+            self.assertEqual(sorted(asked[i:i + 3]), ["c5", "e5", "e6"])
+
+    def test_turn_goes_on_in_a_new_session(self):
+        answers = {"e5": "Bc4", "c5": "Nc3", "e6": "d4"}
+        asked = [self.passed(fmt.TrainingSession(self.book, chess.WHITE, chess.Board(), DAY, random.Random(seed),
+                                                 star_only=True), answers) for seed in range(3)]
+        self.assertEqual(sorted(asked), ["c5", "e5", "e6"])
+
+    def test_the_users_own_choice_changes_the_target(self):
+        board = chess.Board()
+        self.book.add_move(board, board.parse_san("c4"))
+        self.star("", "c4")
+        for seed in range(8):
+            session = fmt.TrainingSession(self.book, chess.WHITE, chess.Board(), DAY, random.Random(seed), star_only=True)
+            self.assertTrue(session.answer(session.board.parse_san("e4")))  # whatever the target was
+            self.assertIn(session.opponent_move().uci(),
+                          ("e7e5", "c7c5", "e7e6"))
+
+
+class PlayedMoveTest(StarTestCase):
+    def test_the_moves_leading_there_are_added_too(self):
+        board = board_after("e4 d5 exd5 Qxd5")  # after e4 nothing of this is in the book
+        weight = self.entry("", "e4").weight
+        self.book.add_played_move(board, board.parse_san("Nc3"))
+        reopened = fmt.Book.open(self.path)
+        self.assertTrue(all(e.resulting_key is not None for e in reopened.entries))  # all reachable
+        self.assertEqual(self.entry("e4 d5 exd5 Qxd5", "Nc3", reopened).weight, 1)
+        self.assertEqual(self.entry("", "e4", reopened).weight, weight)  # in the book already: unchanged

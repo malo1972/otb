@@ -212,9 +212,10 @@ def toggle_star(line: str) -> str:
 
 
 def add_move(line: str, uci: str) -> str:
-    """Adds the move to the book, or raises its weight by one."""
+    """Adds the move to the book, or raises its weight by one; moves of the
+    line that are not in the book yet are added too."""
     board = _board(line)
-    _book.add_move(board, board.parse_uci(uci))
+    _book.add_played_move(board, board.parse_uci(uci))
     return "{}"
 
 

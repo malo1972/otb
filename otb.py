@@ -4530,7 +4530,7 @@ class MainWindow(QMainWindow):
             self._train_move(move)
             return
         if self.mode == "BUILD":
-            self.book.add_move(self.board, move)
+            self.book.add_played_move(self.board, move)
         self._append_move(move)
 
     def _append_move(self, move: chess.Move):

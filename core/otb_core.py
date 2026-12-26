@@ -506,6 +506,8 @@ class Book:
         # why the notes file next to the book is not used (another book's
         # notes, unreadable), for a warning; None if all is well
         self.notes_problem: str | None = None
+        # Train Star: how often each starred move came up since the book was opened (see star_target)
+        self.star_asked: dict[tuple[int, int, int, int], int] = {}
         self._key_index: dict[int, list[BookEntry]] | None = None  # see _entries_by_key
         self._transposition_cache: set[int] | None = None  # see transposition_keys
         self._transposition_state: tuple[dict[int, int], set[int]] | None = None
@@ -825,6 +827,18 @@ class Book:
 
     # --- changing ------------------------------------------------------
 
+    def add_played_move(self, board_before: chess.Board, move: chess.Move) -> None:
+        """Build mode, a move played on the board: add_move, and before it
+        every move of the line leading there that is not in the book yet
+        (played in view mode, say) -- without them the new move could not
+        be reached from the starting position."""
+        position = board_before.root()
+        for earlier in board_before.move_stack:
+            if not any(book_move == earlier for _, book_move in self.moves_at(position)):
+                self.add_move(position, earlier)
+            position.push(earlier)
+        self.add_move(board_before, move)
+
     def add_move(
         self,
         board_before: chess.Board,
@@ -964,6 +978,33 @@ class Book:
         keys = self.star_keys()
         return [(e, m) for e, m in moves if is_starred(e.learn) or e.resulting_key in keys]
 
+    def _stars_from(self, entry: BookEntry, keys: set[int]) -> set[tuple[int, int, int, int]]:
+        """The starred moves that can come up once entry is played, entry
+        itself included. keys: star_keys()."""
+        by_key = self._entries_by_key()
+        found, seen, todo = set(), set(), [entry]
+        while todo:
+            e = todo.pop()
+            if is_starred(e.learn):
+                found.add(_entry_id(e))
+            if e.resulting_key in keys and e.resulting_key not in seen:
+                seen.add(e.resulting_key)
+                todo += by_key.get(e.resulting_key, [])
+        return found
+
+    def star_target(self, board: chess.Board, rng: random.Random | None = None) -> tuple[int, int, int, int] | None:
+        """Train Star: the starred move the next line should lead to -- of
+        those that can still come up from board, one that was asked least
+        often. None if there is none ahead."""
+        keys = self.star_keys()
+        ahead: set[tuple[int, int, int, int]] = set()
+        for entry, _ in self.moves_at(board):
+            ahead |= self._stars_from(entry, keys)
+        if not ahead:
+            return None
+        least = min(self.star_asked.get(star, 0) for star in ahead)
+        return (rng or random).choice(sorted(star for star in ahead if self.star_asked.get(star, 0) == least))
+
     def training_needs(self, user_color: chess.Color, today: int | None = None, max_depth: int = 40):
         """need(key, turn, star, depth): how much the line from a position
         still has to be trained, 0-1 -- the largest need of the user's book
@@ -1007,14 +1048,19 @@ class Book:
         today: int | None = None,
         rng: random.Random | None = None,
         star_only: bool = False,
+        target: tuple[int, int, int, int] | None = None,
     ) -> chess.Move | None:
         """Train mode, the other side's move: a book move chosen at random,
         steered towards lines whose moves the user knows least. The chance
         of each move is the need of the line after it, times its weight
         relative to the most weighted move (at least 0.2), so the main line
         comes first among lines that need the same training. star_only:
-        only moves on star lines or towards them (Train Star mode)."""
+        only moves on star lines or towards them (Train Star mode); target
+        (a star_target): only moves that still lead to that star."""
         moves = self.star_moves_at(board) if star_only else self.moves_at(board)
+        if target is not None:
+            keys = self.star_keys()
+            moves = [(e, m) for e, m in moves if target in self._stars_from(e, keys)] or moves
         if not moves:
             return None
         need = self.training_needs(user_color, today)
@@ -1185,6 +1231,10 @@ class Book:
 # Train mode
 # --------------------------------------------------------------------------
 
+def _entry_id(e: BookEntry) -> tuple[int, int, int, int]:
+    return e.key, e.from_square, e.to_square, e.promotion
+
+
 class TrainingSession:
     """Train mode without any user interface: the user plays their side of
     the book from memory, the session plays the other side.
@@ -1221,6 +1271,35 @@ class TrainingSession:
         self._star_at_start = book.line_starred(start)
         self._star_found = self._star_at_start
         self.found_star = False  # the last answer was the user's first move on a star line
+        # Train Star: the starred move this line leads to, so that all of them
+        # come up equally often. Not when starting on a star line: then
+        # everything after the star is trained, as usual.
+        self._target: tuple[int, int, int, int] | None = None
+        self._pick_target()
+
+    def _pick_target(self) -> None:
+        if self.star_only and not self._star_at_start:
+            self._target = self.book.star_target(self.board, self.rng)
+
+    def _play(self, move: chess.Move) -> None:
+        """Plays a book move on the session's board and counts a star it
+        passes; a target the user's own move leads away from is replaced."""
+        entry = next((e for e, m in self.book.moves_at(self.board) if m == move), None)
+        self.board.push(move)
+        self._answered = False
+        if not self.star_only or entry is None:
+            return
+        star = _entry_id(entry)
+        if is_starred(entry.learn):
+            self.book.star_asked[star] = self.book.star_asked.get(star, 0) + 1
+        if self._target is None:
+            return
+        if star == self._target:
+            self._target = None  # reached: the rest of the line as usual
+        elif self._target not in self.book._stars_from(entry, self.book.star_keys()):
+            self._target = None
+            if not self.book.line_starred(self.board):
+                self._pick_target()
 
     def user_to_move(self) -> bool:
         return self.board.turn == self.user_color
@@ -1241,10 +1320,10 @@ class TrainingSession:
         when the line is complete. Only on the other side's turn."""
         if self.user_to_move():
             raise ValueError("it is the user's turn")
-        move = self.book.training_move(self.board, self.user_color, self.today, self.rng, self.star_only)
+        move = self.book.training_move(self.board, self.user_color, self.today, self.rng, self.star_only,
+                                       self._target)
         if move is not None:
-            self.board.push(move)
-            self._answered = False
+            self._play(move)
         return move
 
     def answer(self, move: chess.Move) -> bool:
@@ -1258,8 +1337,7 @@ class TrainingSession:
         self._score("right" if right else "wrong", move)
         self.found_star = False
         if right:
-            self.board.push(move)
-            self._answered = False
+            self._play(move)
             if not self._star_found and self.book.line_starred(self.board):
                 self._star_found = self.found_star = True  # rewarded once per line
         return right
@@ -1274,6 +1352,7 @@ class TrainingSession:
         self.board = self.start.copy()
         self._answered = False
         self._star_found, self.found_star = self._star_at_start, False
+        self._pick_target()
 
     def _score(self, result: str, move: chess.Move | None) -> None:
         if self._answered:
