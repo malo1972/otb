@@ -2807,19 +2807,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// A book's file name for the status line: without ".bin", at most 8
-  /// characters, longer names cut with "…".
-  static String _shortBookName(String name) {
-    if (name.toLowerCase().endsWith('.bin')) name = name.substring(0, name.length - 4);
-    final chars = name.characters;
-    return chars.length > 8 ? '${chars.take(8)}…' : name;
-  }
-
   /// The top line, a status line of three tappable fields of the same
   /// width, evenly spread: the mode, its symbol and name (View blue-grey,
   /// Build red, Train green; opens the mode choice), Stockfish's evaluation
   /// (plays its best move; with the engine off its place stays empty), and the open book (a white or a black book
-  /// for its side and the short file name; switches to the other side's
+  /// for its side and the sync state; switches to the other side's
   /// book).
   Widget _topLine(double height) {
     // engine on: the field stays, empty, until the first value for a new position
@@ -2913,11 +2905,7 @@ class _HomePageState extends State<HomePage> {
                       tooltip: target != null ? 'Switch to ${target.marker}' : 'Import a White and a Black book first',
                       onTap: () =>
                           target != null ? _activate(target) : _message('Import a White and a Black book first'),
-                      child: content(
-                        _SideBook(side: book, size: size * 1.25, sync: _syncState),
-                        _shortBookName(settings.bookName(book) ?? book.marker),
-                        TextStyle(fontSize: size, color: const Color(0xCCFFFFFF)),
-                      ),
+                      child: _SideBook(side: book, size: size * 1.9, sync: _syncState),
                     ),
             ),
           ],
@@ -3273,7 +3261,7 @@ enum _Mode {
       : PathIcon(exerciseSymbol, size: size, color: color);
 }
 
-/// Sync Books' state, under the book's name in the book button.
+/// Sync Books' state, next to the book in the book button.
 enum _SyncState {
   syncing('Syncing…'),
   synced('Synced'),
@@ -3354,9 +3342,9 @@ class _Layout {
 }
 
 /// The open book's side: a white or a black book, outlined in grey so the
-/// black one shows on the dark status line. Signed in to Google Drive, a
-/// mark on it tells the [sync] state: a green tick (synced), a red cross
-/// (unsynced or offline) or a spinner (syncing).
+/// black one shows on the dark status line. Signed in to Google Drive, the
+/// [sync] state is next to it: a green tick (synced), a red cross (unsynced
+/// or offline) or a spinner (syncing).
 class _SideBook extends StatelessWidget {
   const _SideBook({required this.side, required this.size, this.sync});
 
@@ -3368,11 +3356,11 @@ class _SideBook extends StatelessWidget {
   Widget build(BuildContext context) {
     const outline = Color(0xFF9E9E9E);
     final state = sync;
-    final mark = size * 0.8;
+    final mark = size * 0.9;
     return Semantics(
       label: '${side.marker} book${state == null ? '' : ', ${state.label}'}',
-      child: Stack(
-        clipBehavior: Clip.none,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
             Icons.menu_book,
@@ -3383,25 +3371,23 @@ class _SideBook extends StatelessWidget {
                 Shadow(color: outline, offset: Offset(dx, dy)),
             ],
           ),
-          if (state != null)
-            Positioned(
-              right: -mark * 0.4,
-              top: -mark * 0.35,
-              width: mark,
-              height: mark,
+          if (state != null) ...[
+            SizedBox(width: size * 0.08), // the mark has room around it already
+            SizedBox.square(
+              dimension: mark,
               child: state == _SyncState.syncing
                   ? Padding(
-                      padding: EdgeInsets.all(mark * 0.2),
-                      child: const CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFFFFFFF)),
+                      padding: EdgeInsets.all(mark * 0.22),
+                      child: const CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFFFFFFF)),
                     )
                   : CustomPaint(
                       painter: _MarkPainter(
                         right: state == _SyncState.synced,
                         color: state == _SyncState.synced ? _syncedColor : _unsyncedColor,
-                        outline: _buttonColor,
                       ),
                     ),
             ),
+          ],
         ],
       ),
     );
@@ -3499,14 +3485,13 @@ class _TailPainter extends CustomPainter {
 }
 
 /// The symbol in Train mode's badge and the sync mark: a bold tick (or
-/// cross) with rounded ends, set off by an [outline] if given; drawn rather than taken from the icon font, whose strokes
+/// cross) with rounded ends; drawn rather than taken from the icon font, whose strokes
 /// are too thin at this size.
 class _MarkPainter extends CustomPainter {
-  const _MarkPainter({required this.right, this.color = const Color(0xFFFFFFFF), this.outline});
+  const _MarkPainter({required this.right, this.color = const Color(0xFFFFFFFF)});
 
   final bool right;
   final Color color;
-  final Color? outline;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -3532,12 +3517,11 @@ class _MarkPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
-    if (outline != null) stroke(outline!, 0.42);
-    stroke(color, outline == null ? 0.17 : 0.2);
+    stroke(color, 0.17);
   }
 
   @override
-  bool shouldRepaint(_MarkPainter old) => old.right != right || old.color != color || old.outline != outline;
+  bool shouldRepaint(_MarkPainter old) => old.right != right || old.color != color;
 }
 
 /// What Sync Books does and what OTB can see of the user's Drive (the

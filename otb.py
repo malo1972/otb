@@ -401,6 +401,7 @@ ICON_PATHS = {
     "check": "M9.00,16.17 L4.83,12.00 L3.42,13.41 L9.00,18.98 L21.00,6.98 L19.59,5.58 L9.00,16.17",
     "cross": "M18.98,6.42 L17.58,5.02 L12.00,10.59 L6.42,5.02 L5.02,6.42 L10.59,12.00 L5.02,17.58 L6.42,18.98 L12.00,13.41 L17.58,18.98 L18.98,17.58 L13.41,12.00 L18.98,6.42",
     "hint": "M11.06,12.84 C11.86,11.44 13.31,10.64 14.20,9.42 C15.09,8.11 14.58,5.72 12.00,5.72 C10.31,5.72 9.47,6.98 9.14,8.06 L6.56,6.94 C7.27,4.83 9.19,3.00 12.00,3.00 C14.34,3.00 15.94,4.08 16.78,5.39 C17.48,6.56 17.86,8.72 16.78,10.31 C15.61,12.09 14.44,12.61 13.83,13.78 C13.59,14.20 13.50,14.53 13.50,15.98 L10.59,15.98 C10.59,15.23 10.45,13.97 11.06,12.84 M14.02,20.02 C14.02,21.09 13.08,21.98 12.00,21.98 C10.92,21.98 9.98,21.09 9.98,20.02 C9.98,18.89 10.92,18.00 12.00,18.00 C13.08,18.00 14.02,18.89 14.02,20.02",
+    "star": "M12,17.27 L18.18,21 L16.54,13.97 L22,9.24 L14.81,8.63 L12,2 L9.19,8.63 L2,9.24 L7.46,13.97 L5.82,21 L12,17.27",
 }
 _icon_path_cache: dict[str, QPainterPath] = {}
 
@@ -460,20 +461,19 @@ def _material_icon(name: str, color: QColor, size: int = 24) -> QIcon:
     return QIcon(pixmap)
 
 
-# The modes, as in the Android app (Train Star: desktop only so far): menu
+# The modes, as in the Android app: menu
 # text, symbol, description, and the text color on a dark and on a light
 # window background.
 MODES = {
     "VIEW": ("View", "view", "Explore the book, moves are not saved", "#8da7b1", "#4f6e7a"),
     "BUILD": ("Build", "build", "Every move you play is saved to the book", "#e06060", "#b83232"),
     "TRAIN": ("Train", "train", "Play your book moves from memory", "#8cc060", "#3f7f1e"),
-    "STAR": ("Train", "train", "Train only your star lines", "#8cc060", "#3f7f1e"),  # + a star
+    "STAR": ("Train", "star", "Train only your star lines", "#8cc060", "#3f7f1e"),  # the star in lime
 }
 TRAIN_MODES = ("TRAIN", "STAR")
 STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
 STAR_OUTLINE_COLOR = QColor("#b07800")
 STAR_FLASH_MS = 1400
-STAR_FIELD_RADIUS = 0.5  # the mode field's star, in text heights
 EXIT_SYNC_S = 10  # closing OTB: how long sending the last changes may take, the window is gone already
 SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync
 RIGHT_COLOR = QColor("#22ad38")  # train mode: a right move's tick
@@ -497,6 +497,11 @@ def _hover_row_color(widget: QWidget | None) -> QColor:
     return GREEN_HOVER_ROW if _is_green(widget) else HOVER_ROW_COLOR
 
 
+
+
+def _mode_symbol_color(mode: str, widget: QWidget) -> QColor:
+    """As the mode's text; Train Star's star is lime, as in the Android app."""
+    return LIME if mode == "STAR" else _mode_color(mode, widget)
 
 
 def _mode_color(mode: str, widget: QWidget) -> QColor:
@@ -2656,10 +2661,7 @@ class StatusText(QWidget):
 class StatusField(QAbstractButton):
     """A field of the status bar, as in the Android app's status line: a
     rounded area with a faint background (stronger under the mouse) that
-    shows it can be clicked, holding a symbol and a text; the book's symbol
-    is white or black for its side, with a mark for the sync state."""
-
-    SPIN_MS = 40  # the syncing spinner's step
+    shows it can be clicked, holding a symbol and a text."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2669,68 +2671,15 @@ class StatusField(QAbstractButton):
         self.color: QColor | None = None  # text and symbol; None: the window's text color
         self.tint: QColor | None = None  # background; None: the window's text color
         self.bold = False
-        self.side: str | None = None  # "White" / "Black": the symbol in that color
-        self.star = False  # a yellow star after the text (Train Star mode)
-        self.sync: str | None = None  # the mark on the book's symbol, see set_sync
-        self._spin = QTimer(self)
-        self._spin.timeout.connect(self.update)
+        self.icon_color: QColor | None = None  # the symbol, if not in the text's color
         self._hover = False
 
-    def set_sync(self, state: str | None):
-        """The mark on the book's symbol, as in the Android app: a green tick
-        ("synced"), a red cross ("unsynced", "offline"), a spinner
-        ("syncing"); None: no mark."""
-        self.sync = state
-        if state == "syncing":
-            self._spin.start(self.SPIN_MS)
-        else:
-            self._spin.stop()
-        self.updateGeometry()
-        self.update()
-
-    def _icon_gap(self, height: float) -> float:
-        """Between symbol and text; the sync mark sticks out to the right."""
-        return height * (0.65 if self.sync else 0.4)
-
-    def _paint_sync_mark(self, painter: QPainter, book: QRectF):
-        """Over the book's upper right corner."""
-        size = book.width() * 0.8
-        left, top = book.right() - size * 0.6, book.top() - size * 0.35
-
-        def at(x, y):
-            return QPointF(left + size * x, top + size * y)
-
-        def pen(color, width):
-            return QPen(color, size * width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                        Qt.PenJoinStyle.RoundJoin)
-
-        painter.save()
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        outline = ANTHRACITE if _is_green(self) else self.palette().color(QPalette.ColorRole.Window)
-        if self.sync == "syncing":
-            circle = QRectF(at(0.25, 0.25), at(0.75, 0.75))
-            painter.setPen(pen(outline, 0.32))
-            painter.drawEllipse(circle)
-            text_color = self.palette().color(QPalette.ColorRole.WindowText)
-            painter.setPen(pen(BUTTON_SYMBOL_COLOR if _is_green(self) else text_color, 0.12))
-            turn = time.monotonic() % 1.0  # one turn a second
-            painter.drawArc(circle, round(-turn * 360 * 16), 270 * 16)
-        else:
-            path = QPainterPath()
-            if self.sync == "synced":
-                path.addPolygon(QPolygonF([at(0.25, 0.52), at(0.43, 0.70), at(0.76, 0.34)]))
-            else:
-                path.addPolygon(QPolygonF([at(0.33, 0.33), at(0.67, 0.67)]))
-                path.addPolygon(QPolygonF([at(0.67, 0.33), at(0.33, 0.67)]))
-            painter.strokePath(path, pen(outline, 0.42))
-            painter.strokePath(path, pen(SYNCED_COLOR if self.sync == "synced" else UNSYNCED_COLOR, 0.2))
-        painter.restore()
-
     def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
-                    tint: QColor | None = None, bold: bool = False, side: str | None = None, star: bool = False):
+                    tint: QColor | None = None, bold: bool = False,
+                    icon_color: QColor | None = None):
         self.setText(text)
-        self.icon_name, self.color, self.tint, self.bold, self.side = icon_name, color, tint, bold, side
-        self.star = star
+        self.icon_name, self.color, self.tint, self.bold = icon_name, color, tint, bold
+        self.icon_color = icon_color
         self.updateGeometry()
         self.update()
 
@@ -2746,9 +2695,7 @@ class StatusField(QAbstractButton):
         pad = metrics.height() * 0.7
         width = pad * 2 + metrics.horizontalAdvance(self.text())
         if self.icon_name:
-            width += icon + self._icon_gap(metrics.height())
-        if self.star:
-            width += metrics.height() * (0.35 + 2 * STAR_FIELD_RADIUS)
+            width += icon + metrics.height() * 0.4
         return QSize(math.ceil(width), math.ceil(metrics.height() * 2.0))
 
     def enterEvent(self, event):
@@ -2783,29 +2730,12 @@ class StatusField(QAbstractButton):
         if self.icon_name:
             icon = metrics.height() * 1.25
             square = QRectF(x, mid - icon / 2, icon, icon)
-            if self.side:
-                # the book in its side's color, outlined in grey so the black
-                # one shows on a dark background (as in the Android app)
-                painter.save()
-                painter.translate(square.topLeft())
-                painter.scale(icon / 24, icon / 24)
-                path = _icon_path(self.icon_name)
-                painter.strokePath(path, QPen(QColor("#9e9e9e"), 1.6))
-                painter.fillPath(path, QColor("#ffffff") if self.side == "White" else QColor("#000000"))
-                painter.restore()
-                if self.sync:
-                    self._paint_sync_mark(painter, square)
-            else:
-                _paint_icon(painter, self.icon_name, square, color)
-            x += icon + self._icon_gap(metrics.height())
+            _paint_icon(painter, self.icon_name, square, self.icon_color or color)
+            x += icon + metrics.height() * 0.4
         painter.setFont(font)
         painter.setPen(color)
         width = metrics.horizontalAdvance(self.text())
         painter.drawText(QRectF(x, rect.top(), width + 1, rect.height()), Qt.AlignmentFlag.AlignVCenter, self.text())
-        if self.star:  # the book list's star, after the text
-            radius = metrics.height() * STAR_FIELD_RADIUS
-            centre = QPointF(x + width + metrics.height() * 0.35 + radius, mid)
-            painter.fillPath(_star_path(centre, radius), STAR_COLOR)
 
 
 
@@ -3020,7 +2950,7 @@ class EngineButton(IconField):
 
 
 class ModeRow(QWidget):
-    """A row of the mode menu: symbol, name and star as the mode field shows
+    """A row of the mode menu: symbol and name as the mode field shows
     them, then the mode's key and what the mode does, white and not bold,
     starting at the same place in every row.
     The menu itself handles mouse and keys."""
@@ -3028,10 +2958,10 @@ class ModeRow(QWidget):
     def __init__(self, mode: str, field: StatusField, current: bool, menu: QMenu):
         super().__init__(menu)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        label, self.icon_name, description, _dark, _light = MODES[mode]
+        _label, self.icon_name, description, _dark, _light = MODES[mode]
         self.color = _mode_color(mode, field)
-        self.star = mode == "STAR"
-        self.label, self.rest = label, f"({MODE_KEYS[mode]}) {description}"
+        self.icon_color = _mode_symbol_color(mode, field)
+        self.label, self.rest = self._name(mode), f"({MODE_KEYS[mode]}) {description}"
         self.current = current
         self.action: QAction | None = None  # its entry in the menu
         font = QFont(field.font())
@@ -3041,22 +2971,23 @@ class ModeRow(QWidget):
         font.setBold(True)
         self.setFont(font)
 
-    def _layout(self) -> tuple[float, float, float, float]:
-        """x of the name, of the star's centre and of the rest; the width."""
+    @staticmethod
+    def _name(mode: str) -> str:
+        return "Train Star" if mode == "STAR" else MODES[mode][0]
+
+    def _layout(self) -> tuple[float, float, float]:
+        """x of the name and of the rest; the width."""
         metrics = QFontMetricsF(self.font())
         height = metrics.height()
         name = height * (0.7 + 1.25 + 0.4)
-        star = name + metrics.horizontalAdvance(self.label) + height * (0.35 + STAR_FIELD_RADIUS)
-        # the widest name, Train Star's with its star, sets where the rest starts
-        end = name + max(
-            metrics.horizontalAdvance(label) + (height * (0.35 + 2 * STAR_FIELD_RADIUS) if mode == "STAR" else 0)
-            for mode, (label, *_) in MODES.items())
+        # the widest name sets where the rest starts
+        end = name + max(metrics.horizontalAdvance(self._name(mode)) for mode in MODES)
         rest_metrics = QFontMetricsF(self.rest_font)
         rest = end + rest_metrics.horizontalAdvance(" ") * 1.5
-        return name, star, rest, rest + rest_metrics.horizontalAdvance(self.rest) + height * 0.7
+        return name, rest, rest + rest_metrics.horizontalAdvance(self.rest) + height * 0.7
 
     def sizeHint(self):
-        return QSize(math.ceil(self._layout()[3]) + 3, math.ceil(QFontMetricsF(self.font()).height() * 2.0))
+        return QSize(math.ceil(self._layout()[2]) + 3, math.ceil(QFontMetricsF(self.font()).height() * 2.0))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -3072,11 +3003,12 @@ class ModeRow(QWidget):
             painter.setPen(QPen(FRAME_COLOR, 1.0) if green and self.current else Qt.PenStyle.NoPen)
             painter.setBrush(tint)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5), 6, 6)
-        name, star, rest, _width = self._layout()
+        name, rest, _width = self._layout()
         height = QFontMetricsF(self.font()).height()
         middle = self.height() / 2
         icon = height * 1.25
-        _paint_icon(painter, self.icon_name, QRectF(height * 0.7, middle - icon / 2, icon, icon), self.color)
+        _paint_icon(painter, self.icon_name, QRectF(height * 0.7, middle - icon / 2, icon, icon),
+                    self.icon_color)
         rest_color = BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText)
         for x, text, font, color in ((name, self.label, self.font(), self.color),
                                      (rest, self.rest, self.rest_font, rest_color)):
@@ -3084,8 +3016,6 @@ class ModeRow(QWidget):
             painter.setPen(color)
             painter.drawText(QRectF(x, 0, self.width(), self.height()),
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-        if self.star:
-            painter.fillPath(_star_path(QPointF(star, middle), height * STAR_FIELD_RADIUS), STAR_COLOR)
 
 
 class EvaluationField(StatusField):
@@ -3115,10 +3045,81 @@ class EvaluationField(StatusField):
         return QSize(size.width() + math.ceil(max(0.0, spare)), size.height())
 
 
-def _book_name(path: str) -> str:
-    """A book's file name for the status bar: whole, without ".bin"."""
-    name = os.path.basename(path)
-    return name[:-4] if name.lower().endswith(".bin") else name
+class BookField(StatusField):
+    """The open book, as in the Android app: a big book, white or black for
+    its side, and next to it the sync state (signed in to Google Drive): a
+    green tick, a red cross or a spinner. Always the same size."""
+
+    SPIN_MS = 40  # the syncing spinner's step
+    BOOK, MARK, GAP, PAD = 1.65, 1.0, 0.35, 0.65  # in text heights
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.side = "White"
+        self.sync: str | None = None
+        self._spin = QTimer(self)
+        self._spin.timeout.connect(self.update)
+
+    def set_side(self, side: str):
+        self.side = side
+        self.update()
+
+    def set_sync(self, state: str | None):
+        """"synced": tick; "unsynced", "offline": cross; "syncing": spinner;
+        None: the book alone, in the middle."""
+        self.sync = state
+        if state == "syncing":
+            self._spin.start(self.SPIN_MS)
+        else:
+            self._spin.stop()
+        self.update()
+
+    def sizeHint(self):
+        width = 2 * self.PAD + self.BOOK + self.GAP + self.MARK
+        return QSize(math.ceil(QFontMetricsF(self._font()).height() * width), super().sizeHint().height())
+
+    def paintEvent(self, event):
+        super().paintEvent(event)  # the field itself; it has no text
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        unit = QFontMetricsF(self._font()).height()
+        middle = QRectF(self.rect()).center()
+        size = self.BOOK * unit
+        both = size + (self.GAP + self.MARK) * unit if self.sync else size
+        left = middle.x() - both / 2
+        # outlined in grey, so the black book shows on a dark background
+        painter.save()
+        painter.translate(left, middle.y() - size / 2)
+        painter.scale(size / 24, size / 24)
+        path = _icon_path("book")
+        painter.strokePath(path, QPen(QColor("#9e9e9e"), 1.6))
+        painter.fillPath(path, QColor("#ffffff") if self.side == "White" else QColor("#000000"))
+        painter.restore()
+        if self.sync:
+            mark = self.MARK * unit
+            self._paint_mark(painter, QRectF(left + both - mark, middle.y() - mark / 2, mark, mark))
+
+    def _paint_mark(self, painter: QPainter, box: QRectF):
+        def at(x, y):
+            return QPointF(box.left() + box.width() * x, box.top() + box.height() * y)
+
+        def pen(color, width):
+            return QPen(color, box.width() * width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.sync == "syncing":
+            green = _is_green(self)
+            painter.setPen(pen(BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText), 0.13))
+            turn = time.monotonic() % 1.0  # one turn a second
+            painter.drawArc(QRectF(at(0.1, 0.1), at(0.9, 0.9)), round(-turn * 360 * 16), 270 * 16)
+        elif self.sync == "synced":
+            painter.setPen(pen(SYNCED_COLOR, 0.2))
+            painter.drawPolyline(QPolygonF([at(0.1, 0.55), at(0.38, 0.83), at(0.9, 0.2)]))
+        else:
+            painter.setPen(pen(UNSYNCED_COLOR, 0.2))
+            painter.drawLine(at(0.17, 0.17), at(0.83, 0.83))
+            painter.drawLine(at(0.83, 0.17), at(0.17, 0.83))
 
 
 class NoteEdit(QPlainTextEdit):
@@ -3373,7 +3374,7 @@ class MainWindow(QMainWindow):
         self.mode_field.clicked.connect(self._show_mode_menu)
         # the opening the line is in (ECO code and name), from Lichess' table
         self.opening_names = _load_opening_names()
-        self.opening_label = StatusText(lambda: self.book_field._font())  # as the book's name
+        self.opening_label = StatusText(lambda: self.book_field._font())  # as the fields' text
         self.opening_label.setContentsMargins(6, 0, 6, 0)
         self.status_label = QLabel()  # short messages ("Check"), in the size of the fields' text
         status_font = QFont(self.status_label.font())
@@ -3390,7 +3391,7 @@ class MainWindow(QMainWindow):
         self._sync_watch = QTimer(self)  # a book or its notes changed since the sync: unsynced
         self._sync_watch.timeout.connect(self._check_synced)
         self._sync_watch.start(SYNC_WATCH_MS)
-        self.book_field = StatusField()
+        self.book_field = BookField()
         self.book_field.clicked.connect(self._switch_book)
         self.statusBar().addWidget(ManualSizeGrip(self, left=True))
         # the fields on the left, the engine and its evaluation last
@@ -5106,8 +5107,9 @@ class MainWindow(QMainWindow):
         self._show_opening(board)
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
-        self.mode_field.set_content(label, icon, color, tint=color, bold=True, star=self.mode == "STAR")
-        self.book_field.set_content(_book_name(self.book.path), "book", side=self.book_side)
+        self.mode_field.set_content(label, icon, color, tint=color, bold=True,
+                                    icon_color=_mode_symbol_color(self.mode, self))
+        self.book_field.set_side(self.book_side)
         self._update_book_tip()
 
 
