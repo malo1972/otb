@@ -2516,6 +2516,32 @@ class _HomePageState extends State<HomePage> {
 
   bool _modeOpen = false; // its list is open
 
+  /// A mode's symbol and name, in the mode button and in its list. All modes
+  /// take the width of the widest name (an [IndexedStack] is as large as its
+  /// largest child), so that centered they stand exactly below each other.
+  Widget _modeContent(_Mode mode, double fontSize) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      mode.icon(size: fontSize * 1.25),
+      SizedBox(width: fontSize * 0.35),
+      Flexible(
+        child: IndexedStack(
+          index: mode.index,
+          children: [
+            for (final each in _Mode.values)
+              Text(
+                each.label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold, color: each.color),
+              ),
+          ],
+        ),
+      ),
+    ],
+  );
+
   /// The mode button is a drop-down: the list of the four modes hangs on it,
   /// as wide as the button, the current one tinted. Choosing one closes it;
   /// a tap elsewhere (or Back) closes it too, and the mode stays.
@@ -2556,20 +2582,7 @@ class _HomePageState extends State<HomePage> {
                           height: 48,
                           padding: EdgeInsets.symmetric(horizontal: fontSize * 0.4),
                           color: mode == _mode ? const Color(0x24FFFFFF) : null,
-                          child: Row(
-                            children: [
-                              mode.icon(size: fontSize * 1.25),
-                              SizedBox(width: fontSize * 0.35),
-                              Expanded(
-                                child: Text(
-                                  mode.label,
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold, color: mode.color),
-                                ),
-                              ),
-                            ],
-                          ),
+                          child: Center(child: _modeContent(mode, fontSize)),
                         ),
                       ),
                   ],
@@ -2881,21 +2894,6 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
-    // a symbol and a text that is cut with "…" when the field is too
-    // narrow
-    Widget content(Widget symbol, String text, TextStyle style) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          symbol,
-          SizedBox(width: size * 0.35),
-          Flexible(
-            child: Text(text, style: style, overflow: TextOverflow.ellipsis, maxLines: 1, softWrap: false),
-          ),
-        ],
-      );
-    }
-
     const gap = SizedBox(width: 8);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -2912,11 +2910,7 @@ class _HomePageState extends State<HomePage> {
                       tooltip: 'Change Mode',
                       open: _modeOpen,
                       onTap: () => _chooseMode(size),
-                      child: content(
-                        _mode.icon(size: size * 1.25),
-                        _mode.label,
-                        TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
-                      ),
+                      child: _modeContent(_mode, size),
                     ),
             ),
             gap,
