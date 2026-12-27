@@ -81,8 +81,8 @@
           <li>Changes are synced by themselves: shortly after you made them and
           when you close OTB. OTB asks before a sync deletes unusually many
           moves.</li>
-          <li>The book symbol in the status bar shows whether your books are
-          synced: a green tick or a red cross.</li>
+          <li>A cloud next to the book symbol in the status bar shows whether
+          your books are synced.</li>
           <li>Keys for the modes: V view, B build, T train, S Train Star. F
           flips the board; its button is gone.</li>
           <li>Two OTB windows with the same book no longer overwrite each

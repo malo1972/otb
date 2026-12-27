@@ -372,9 +372,11 @@ def _auto():
 def sync_check(paths_json: str) -> str:
     """Which of the books (a JSON list of paths) changed since their last
     sync: {"unsynced": [paths], "send": [those not waiting for the user's
-    answer], "due": [those to be synced now by itself]}."""
+    answer], "due": [those to be synced now by itself], "waiting": [those
+    whose sync waits for the user's answer]}."""
     paths, auto = json.loads(paths_json), _auto()
-    return json.dumps({"unsynced": auto.unsynced(paths), "send": auto.to_send(paths), "due": auto.due(paths)})
+    return json.dumps({"unsynced": auto.unsynced(paths), "send": auto.to_send(paths), "due": auto.due(paths),
+                       "waiting": auto.waiting(paths)})
 
 
 def sync_failed() -> str:

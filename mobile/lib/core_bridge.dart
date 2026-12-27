@@ -242,10 +242,12 @@ class CoreBridge {
   /// Which of the book files at [paths] changed since their last sync
   /// (unsynced), which of them can be sent without asking the user (send),
   /// and which it is time to sync now (due).
-  static Future<({List<String> unsynced, List<String> send, List<String> due})> syncCheck(List<String> paths) async {
+  static Future<({List<String> unsynced, List<String> send, List<String> due, List<String> waiting})> syncCheck(
+    List<String> paths,
+  ) async {
     final json = await _call('sync_check', [jsonEncode(paths)]);
     List<String> list(String key) => (json[key] as List).cast<String>();
-    return (unsynced: list('unsynced'), send: list('send'), due: list('due'));
+    return (unsynced: list('unsynced'), send: list('send'), due: list('due'), waiting: list('waiting'));
   }
 
   /// A sync could not even start: [syncCheck] waits a minute.

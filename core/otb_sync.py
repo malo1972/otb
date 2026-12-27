@@ -952,6 +952,10 @@ class AutoSync:
         """The unsynced books, without those waiting for the user's answer."""
         return [p for p in self.unsynced(paths) if self._asking.get(p) != file_stamps(p)]
 
+    def waiting(self, paths: list[str]) -> list[str]:
+        """The books whose sync waits for the user's answer."""
+        return [p for p in paths if p in self._asking and self._asking[p] == file_stamps(p)]
+
     def due(self, paths: list[str]) -> list[str]:
         """The books to sync now."""
         books = self.to_send(paths)

@@ -334,9 +334,13 @@ class WindowTest(unittest.TestCase):
         shutil.copy(old, self.path)
         self.window._check_synced()
         self.settle()
-        self.assertEqual(self.window._sync_state, "unsynced")
+        self.assertEqual(self.window._sync_state, "problem")  # needs the user
         self.window._check_synced()
-        self.assertEqual(self.window._sync_state, "unsynced")  # not asked for again and again
+        self.assertEqual(self.window._sync_state, "problem")  # not asked for again and again
+        with mock.patch.object(self.window, "_ask_sync_decision", return_value=None):  # not now
+            self.window._sync_books()
+            self.settle()
+        self.assertEqual(self.window._sync_state, "problem")
         with mock.patch.object(self.window, "_ask_sync_decision", return_value="keep") as asked:
             self.window._sync_books()
             self.settle()
@@ -464,7 +468,9 @@ class BridgeTest(SyncTestCase):
         self.assertEqual(answer["status"], "decide")
         self.assertGreater(answer["deletes"], 20)
         self.assertEqual(self.check()["send"], [])
+        self.assertEqual(self.check()["waiting"], [self.phone.path])
         self.assertEqual(self.sync("keep")["status"], "ok")
+        self.assertEqual(self.check()["waiting"], [])
         self.assertEqual(self.check()["unsynced"], [])
 
 

@@ -78,8 +78,6 @@ const _starColor = starColor;
 const _wrongColor = Color(0xFFE05555);
 
 /// The sync mark on the book button's symbol: brighter, as it is small.
-const _syncedColor = Color(0xFF2ED649);
-const _unsyncedColor = Color(0xFFFF3B30);
 
 /// A plain white or black disc for the White and the Black book, the same
 /// in dark and light mode; the grey rim keeps it visible on any background.
@@ -1152,7 +1150,7 @@ class _HomePageState extends State<HomePage> {
           : offline
           ? _SyncState.offline
           : failed || skipped
-          ? _SyncState.unsynced
+          ? _SyncState.problem
           : _SyncState.synced;
     });
     _lastFetch = DateTime.now();
@@ -1188,7 +1186,7 @@ class _HomePageState extends State<HomePage> {
     _syncChecking = true;
     try {
       // Python works through the calls in order: a note just saved is in the file by now
-      final (:unsynced, :send, :due) = await CoreBridge.syncCheck(_syncedPaths);
+      final (:unsynced, :send, :due, waiting: _) = await CoreBridge.syncCheck(_syncedPaths);
       if (!mounted || _syncState == _SyncState.syncing) return;
       if (_syncState == _SyncState.synced && unsynced.isNotEmpty) setState(() => _syncState = _SyncState.unsynced);
       final now = leaving ? send : due;
@@ -1214,10 +1212,11 @@ class _HomePageState extends State<HomePage> {
   Future<void> _runBackgroundSync(List<String> paths) async {
     var offline = false;
     var failed = false;
+    var edited = false;
     try {
       final access = await _driveAccess(quiet: true);
       if (access == null) {
-        failed = true;
+        failed = offline = true; // Google can't be asked now: tried again later
         await CoreBridge.syncFailed();
       } else {
         final (token, kind) = access;
@@ -1235,9 +1234,10 @@ class _HomePageState extends State<HomePage> {
         }
       }
       if (!failed && paths.length == _syncedPaths.length) _lastFetch = DateTime.now();
-      final edited = (await CoreBridge.syncCheck(_syncedPaths)).unsynced.isNotEmpty; // meanwhile
+      final check = await CoreBridge.syncCheck(_syncedPaths);
+      edited = check.unsynced.isNotEmpty; // meanwhile
+      failed |= check.waiting.isNotEmpty; // a question still open, also about the other book
       if (await CoreBridge.refreshBook() && mounted) _showRefreshedBook();
-      failed |= edited;
     } catch (error) {
       Diagnostics.log('Sync: $error');
       failed = true;
@@ -1249,6 +1249,8 @@ class _HomePageState extends State<HomePage> {
           : offline
           ? _SyncState.offline
           : failed
+          ? _SyncState.problem
+          : edited
           ? _SyncState.unsynced
           : _SyncState.synced,
     );
@@ -3265,8 +3267,9 @@ enum _Mode {
 enum _SyncState {
   syncing('Syncing…'),
   synced('Synced'),
-  unsynced('Unsynced'),
-  offline('Offline');
+  unsynced('Not synced yet'), // changed, goes along soon
+  offline('Offline'),
+  problem('Not synced: needs your attention'); // an error, or a question about a book
 
   const _SyncState(this.label);
   final String label;
@@ -3343,8 +3346,7 @@ class _Layout {
 
 /// The open book's side: a white or a black book, outlined in grey so the
 /// black one shows on the dark status line. Signed in to Google Drive, the
-/// [sync] state is next to it: a green tick (synced), a red cross (unsynced
-/// or offline) or a spinner (syncing).
+/// [sync] state is next to it: a cloud, or a spinner while syncing.
 class _SideBook extends StatelessWidget {
   const _SideBook({required this.side, required this.size, this.sync});
 
@@ -3354,38 +3356,33 @@ class _SideBook extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const outline = Color(0xFF9E9E9E);
     final state = sync;
-    final mark = size * 0.9;
+    final mark = size * 0.8;
     return Semantics(
       label: '${side.marker} book${state == null ? '' : ', ${state.label}'}',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.menu_book,
+          PathIcon(
+            bookSymbol,
             size: size,
             color: side == BookSide.white ? const Color(0xFFFFFFFF) : const Color(0xFF000000),
-            shadows: [
-              for (final (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)])
-                Shadow(color: outline, offset: Offset(dx, dy)),
-            ],
+            outline: const Color(0xFF9E9E9E),
           ),
           if (state != null) ...[
-            SizedBox(width: size * 0.08), // the mark has room around it already
+            SizedBox(width: size * 0.2),
             SizedBox.square(
               dimension: mark,
-              child: state == _SyncState.syncing
-                  ? Padding(
-                      padding: EdgeInsets.all(mark * 0.22),
-                      child: const CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFFFFFFF)),
-                    )
-                  : CustomPaint(
-                      painter: _MarkPainter(
-                        right: state == _SyncState.synced,
-                        color: state == _SyncState.synced ? _syncedColor : _unsyncedColor,
-                      ),
-                    ),
+              child: switch (state) {
+                _SyncState.syncing => Padding(
+                  padding: EdgeInsets.all(mark * 0.16),
+                  child: const CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFFFFFFF)),
+                ),
+                _SyncState.synced => Icon(Icons.cloud_done, size: mark, color: const Color(0xFF2ED649)),
+                _SyncState.unsynced => Icon(Icons.cloud_upload, size: mark, color: const Color(0xFFFFB020)),
+                _SyncState.offline => Icon(Icons.cloud_off, size: mark, color: const Color(0xFF9E9E9E)),
+                _SyncState.problem => PathIcon(cloudProblemSymbol, size: mark, color: const Color(0xFFFF3B30)),
+              },
             ),
           ],
         ],
@@ -3484,14 +3481,13 @@ class _TailPainter extends CustomPainter {
   bool shouldRepaint(_TailPainter old) => old.color != color;
 }
 
-/// The symbol in Train mode's badge and the sync mark: a bold tick (or
-/// cross) with rounded ends; drawn rather than taken from the icon font, whose strokes
+/// The symbol in Train mode's badge: a bold white tick (or cross) with
+/// rounded ends; drawn rather than taken from the icon font, whose strokes
 /// are too thin at this size.
 class _MarkPainter extends CustomPainter {
-  const _MarkPainter({required this.right, this.color = const Color(0xFFFFFFFF)});
+  const _MarkPainter({required this.right});
 
   final bool right;
-  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -3508,20 +3504,19 @@ class _MarkPainter extends CustomPainter {
               ]) {
       path.addPolygon(line, false);
     }
-    void stroke(Color color, double width) => canvas.drawPath(
+    canvas.drawPath(
       path,
       Paint()
-        ..color = color
+        ..color = const Color(0xFFFFFFFF)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = size.width * width
+        ..strokeWidth = size.width * 0.17
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
-    stroke(color, 0.17);
   }
 
   @override
-  bool shouldRepaint(_MarkPainter old) => old.right != right || old.color != color;
+  bool shouldRepaint(_MarkPainter old) => old.right != right;
 }
 
 /// What Sync Books does and what OTB can see of the user's Drive (the
