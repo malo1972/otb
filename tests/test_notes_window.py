@@ -10,7 +10,7 @@ from unittest import mock
 import chess
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 import tests.adapters  # noqa: F401  (the QApplication)
 import otb
@@ -83,9 +83,53 @@ class NotesWindowTest(unittest.TestCase):
         self.type_note("ab")
         QTest.keyClick(self.w.note_edit, Qt.Key.Key_Left)
         QTest.keyClick(self.w.note_edit, Qt.Key.Key_Home)
-        QTest.keyClicks(self.w.note_edit, "fe")  # f and e are board shortcuts too
+        QTest.keyClicks(self.w.note_edit, "fevts")  # shortcuts of the board and the modes too
         self.assertEqual(self.w.ply, 2)
-        self.assertEqual(self.w.note_edit.toPlainText(), "feab")
+        self.assertEqual(self.w.mode, "BUILD")
+        self.assertEqual(self.w.note_edit.toPlainText(), "fevtsab")
+
+    def test_the_note_has_the_keys_only_after_a_click_into_it(self):
+        w, edit = self.w, self.w.note_edit
+        w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+
+        def press(key):  # as typed: to whatever has the focus
+            QTest.keyClicks(QApplication.focusWidget() or w, key)
+
+        self.assertFalse(edit.hasFocus())
+        press("b")
+        self.assertEqual(w.mode, "BUILD")
+        self.assertFalse(edit.hasFocus())
+        elsewhere = (w.board_widget, w.move_list.viewport(), w.line_table.viewport(), w.statusBar(),
+                     w.opening_label, w.btn_start)
+        text = ""
+        for widget in elsewhere:
+            with self.subTest(widget=type(widget).__name__):
+                QTest.mouseClick(edit.viewport(), Qt.MouseButton.LeftButton)
+                self.assertTrue(edit.hasFocus())
+                press("v")
+                text += "v"
+                self.assertEqual((w.mode, len(edit.toPlainText())), ("BUILD", len(text)))
+                QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+                self.assertFalse(edit.hasFocus())
+                press("v")
+                self.assertEqual((w.mode, len(edit.toPlainText())), ("VIEW", len(text)))
+                press("t")
+                self.assertEqual(w.mode, "TRAIN")
+                self.assertFalse(edit.hasFocus())
+                press("b")
+                self.assertEqual(w.mode, "BUILD")
+                w.goto_start()
+
+    def test_keys_change_the_mode_and_flip_the_board(self):
+        self.w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(self.w))  # shortcuts need that
+        for key, mode in (("b", "BUILD"), ("t", "TRAIN"), ("v", "VIEW"), ("S", "STAR"), ("V", "VIEW")):
+            QTest.keyClicks(self.w, key)
+            self.assertEqual(self.w.mode, mode)
+        bottom = self.w.board_widget.orientation
+        QTest.keyClicks(self.w, "f")
+        self.assertNotEqual(self.w.board_widget.orientation, bottom)
 
     def test_another_books_notes_warn_and_stay_off(self):
         other = fmt.Book.create(os.path.join(self.dir, "B_other.bin"), "Black")

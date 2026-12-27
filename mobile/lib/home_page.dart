@@ -347,6 +347,14 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// The evaluation in the top line: plays the engine's best move (the blue
+  /// arrow), as if the user had made it on the board. Nothing yet for the
+  /// position shown: does nothing.
+  void _playEngineMove() {
+    final move = _engineMove;
+    if (_engineOn && _autoplay == null && move != null) _play(move);
+  }
+
   Future<void> _analyse() async {
     setState(() {
       _engineMove = null;
@@ -2802,13 +2810,13 @@ class _HomePageState extends State<HomePage> {
 
   /// The top line, a status line of three tappable fields of the same
   /// width, evenly spread: the mode, its symbol and name (View blue-grey,
-  /// Build red, Train green; opens the mode choice), the engine symbol and
-  /// Stockfish's evaluation (engine on; switches it off; with the engine
-  /// off its place stays empty), and the open book (a white or a black book
+  /// Build red, Train green; opens the mode choice), Stockfish's evaluation
+  /// (plays its best move; with the engine off its place stays empty), and the open book (a white or a black book
   /// for its side and the short file name; switches to the other side's
   /// book).
   Widget _topLine(double height) {
-    final evaluation = _engineOn && _autoplay == null ? _evaluation : null;
+    // engine on: the field stays, empty, until the first value for a new position
+    final evaluation = _engineOn && _autoplay == null && !_position.isGameOver ? _evaluation ?? '' : null;
     final size = height * 0.33;
     final book = _activeBook;
     final target = _switchTarget;
@@ -2878,20 +2886,13 @@ class _HomePageState extends State<HomePage> {
               child: evaluation == null
                   ? const SizedBox.shrink()
                   : field(
-                      tooltip: 'Engine off',
-                      onTap: _toggleEngine,
-                      child: content(
-                        // lime and glowing, as the engine button while it runs
-                        Glow(
-                          color: Theme.of(context).colorScheme.primary,
-                          child: ImageIcon(
-                            const AssetImage('assets/engine.png'),
-                            size: size * 1.2,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
+                      tooltip: "Play the engine's best move",
+                      onTap: _playEngineMove,
+                      child: Text(
                         evaluation,
-                        TextStyle(
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
                           fontSize: size,
                           fontWeight: FontWeight.bold,
                           fontFeatures: const [FontFeature.tabularFigures()],

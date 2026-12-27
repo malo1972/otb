@@ -1,0 +1,113 @@
+"""The desktop app's engine and evaluation fields in the status bar, with a
+stand-in for Stockfish that says what the test tells it to."""
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import chess
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtTest import QTest
+
+import tests.adapters  # noqa: F401  (the QApplication)
+import otb
+import otb_core as fmt
+
+
+class FakeWorker(QObject):
+    best_move_found = pyqtSignal(object, object)
+    evaluation_updated = pyqtSignal(object, str)
+    error = pyqtSignal(str)
+
+    def __init__(self, _path):
+        super().__init__()
+        self.board = None
+
+    def start(self, board):
+        self.board = board.copy()
+
+    def stop(self):
+        pass
+
+    quit_engine = stop
+
+    def say(self, san, text, board=None):
+        board = board or self.board
+        self.evaluation_updated.emit(board, text)
+        self.best_move_found.emit(board, board.parse_san(san))
+
+
+class EngineWindowTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="otb-engine-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for patch in (mock.patch.object(otb, "EngineWorker", FakeWorker),
+                      mock.patch.object(otb.MainWindow, "_engine_path", staticmethod(lambda: "stockfish"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        path = os.path.join(self.dir, "W_test.bin")
+        fmt.Book.create(path, "White")
+        self.w = otb.MainWindow(path)
+        self.addCleanup(self.w.close)
+        self.w.show()
+
+    def click(self, widget):
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+
+    def line(self):
+        return [move.uci() for move in self.w.game_moves]
+
+    def test_the_engine_field_switches_the_evaluation_plays(self):
+        w = self.w
+        self.assertFalse(w.eval_field.isVisible())
+        self.click(w.engine_toggle)
+        self.assertTrue(w.engine_active)
+        w.engine_worker.say("e4", "+0.35 (18)")
+        self.assertTrue(w.eval_field.isVisible())
+        self.click(w.eval_field)
+        self.assertEqual(self.line(), ["e2e4"])
+        self.assertTrue(w.engine_active)
+        self.assertEqual(w.engine_worker.board, w.board)  # it goes on with the new position
+        self.assertEqual(w.book.moves_at(chess.Board()), [])  # view mode saves nothing
+        self.click(w.eval_field)  # nothing known yet
+        self.assertEqual(self.line(), ["e2e4"])
+        w.engine_worker.say("c5", "+0.30 (12)")
+        self.click(w.engine_toggle)
+        self.assertFalse(w.engine_active)
+        self.assertFalse(w.eval_field.isVisible())
+        self.assertEqual(self.line(), ["e2e4"])
+
+    def test_late_news_about_the_position_before_is_ignored(self):
+        w = self.w
+        self.click(w.engine_toggle)
+        w.engine_worker.say("e4", "+0.35 (18)")
+        before = w.board.copy()
+        self.click(w.eval_field)
+        w.engine_worker.say("d4", "+0.36 (19)", before)
+        self.assertEqual(w.eval_field.text(), "")
+        self.click(w.eval_field)
+        self.assertEqual(self.line(), ["e2e4"])
+
+    def test_build_mode_saves_the_move(self):
+        w = self.w
+        w._set_mode("BUILD")
+        self.click(w.engine_toggle)
+        w.engine_worker.say("d4", "+0.30 (18)")
+        self.click(w.eval_field)
+        self.assertEqual([move.uci() for _entry, move in w.book.moves_at(chess.Board())], ["d2d4"])
+
+    def test_an_underpromotion_is_played_as_such(self):
+        w = self.w
+        board = chess.Board()
+        for san in "e4 d5 exd5 c6 dxc6 Qa5 cxb7 Kd8".split():
+            board.push_san(san)
+        w._load_line(board.move_stack)
+        self.click(w.engine_toggle)
+        w.engine_worker.say("bxc8=N", "+3.00 (10)")
+        self.click(w.eval_field)
+        self.assertEqual(self.line()[-1], "b7c8n")
+
+
+if __name__ == "__main__":
+    unittest.main()

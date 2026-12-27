@@ -246,45 +246,6 @@ def _build_dual_icon(draw_fn, size: int, color: QColor | None) -> QIcon:
     return icon
 
 
-def _draw_flip_pixmap(size: int, color: QColor) -> QPixmap:
-    """Two antidromic (opposite-direction) arrows: one up on the left, one
-    down on the right -- reads as 'swap top and bottom', i.e. flip."""
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-    pen = QPen(color, max(1.5, size * 0.09), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-    painter.setPen(pen)
-    painter.setBrush(color)
-
-    margin = size * 0.12
-    head = size * 0.22
-
-    x1 = size * 0.32  # left shaft: arrow points UP
-    painter.drawLine(QPointF(x1, size - margin), QPointF(x1, margin + head * 0.5))
-    painter.drawPolygon(QPolygonF([
-        QPointF(x1 - head / 2, margin + head),
-        QPointF(x1 + head / 2, margin + head),
-        QPointF(x1, margin),
-    ]))
-
-    x2 = size * 0.68  # right shaft: arrow points DOWN
-    painter.drawLine(QPointF(x2, margin), QPointF(x2, size - margin - head * 0.5))
-    painter.drawPolygon(QPolygonF([
-        QPointF(x2 - head / 2, size - margin - head),
-        QPointF(x2 + head / 2, size - margin - head),
-        QPointF(x2, size - margin),
-    ]))
-
-    painter.end()
-    return pixmap
-
-
-def _make_flip_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
-    return _build_dual_icon(_draw_flip_pixmap, size, color)
-
-
 def _draw_step_back_pixmap(size: int, color: QColor) -> QPixmap:
     """A single triangle pointing left -- a play button rotated 180
     degrees -- for 'step back one move'."""
@@ -516,6 +477,9 @@ EXIT_SYNC_S = 10  # closing OTB: how long sending the last changes may take, the
 SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync
 RIGHT_COLOR = QColor("#22ad38")  # train mode: a right move's tick
 WRONG_COLOR = QColor("#e05555")  # train mode: a wrong move's cross
+SYNCED_COLOR = QColor("#2ed649")  # the book symbol's tick and cross, as in the Android app
+UNSYNCED_COLOR = QColor("#ff3b30")
+MODE_KEYS = {"VIEW": "V", "BUILD": "B", "TRAIN": "T", "STAR": "S"}
 
 
 def _is_dark(widget: QWidget) -> bool:
@@ -635,8 +599,10 @@ def _migrate_old_settings() -> None:
 # --------------------------------------------------------------------------
 
 class EngineWorker(QObject):
-    best_move_found = pyqtSignal(int, int)  # from_square, to_square
-    evaluation_updated = pyqtSignal(str)    # e.g. "+0.35 (18)", "-1.20 (22)", "+M3 (30)" -- (search depth)
+    # Both with the position they are for: signals still queued when the
+    # board moves on must not be taken for the new position.
+    best_move_found = pyqtSignal(object, object)  # chess.Board, chess.Move
+    evaluation_updated = pyqtSignal(object, str)  # chess.Board; e.g. "+0.35 (18)", "-1.20 (22)", "+M3 (30)" -- (search depth)
     error = pyqtSignal(str)
 
     def __init__(self, engine_path: str):
@@ -707,11 +673,10 @@ class EngineWorker(QObject):
                         depth = info.get("depth")
                         if depth is not None:
                             text += f" ({depth})"
-                        self.evaluation_updated.emit(text)
+                        self.evaluation_updated.emit(board, text)
                     pv = info.get("pv")
                     if pv:
-                        move = pv[0]
-                        self.best_move_found.emit(move.from_square, move.to_square)
+                        self.best_move_found.emit(board, pv[0])
         except Exception as exc:  # noqa: BLE001
             self.error.emit(str(exc))
         finally:
@@ -2604,17 +2569,6 @@ def _load_opening_names() -> OpeningNames | None:
         return None
 
 
-class ClickableLabel(QLabel):
-    """A label that can be clicked (the status bar's sync word)."""
-
-    clicked = pyqtSignal()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
-
-
 class StatusText(QWidget):
     """The status bar's opening name: one line in the font of the status
     fields (font_of gives it, taken when painting, so it always matches
@@ -2652,7 +2606,9 @@ class StatusField(QAbstractButton):
     """A field of the status bar, as in the Android app's status line: a
     rounded area with a faint background (stronger under the mouse) that
     shows it can be clicked, holding a symbol and a text; the book's symbol
-    is white or black for its side."""
+    is white or black for its side, with a mark for the sync state."""
+
+    SPIN_MS = 40  # the syncing spinner's step
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2664,7 +2620,60 @@ class StatusField(QAbstractButton):
         self.bold = False
         self.side: str | None = None  # "White" / "Black": the symbol in that color
         self.star = False  # a yellow star after the text (Train Star mode)
+        self.sync: str | None = None  # the mark on the book's symbol, see set_sync
+        self._spin = QTimer(self)
+        self._spin.timeout.connect(self.update)
         self._hover = False
+
+    def set_sync(self, state: str | None):
+        """The mark on the book's symbol, as in the Android app: a green tick
+        ("synced"), a red cross ("unsynced", "offline"), a spinner
+        ("syncing"); None: no mark."""
+        self.sync = state
+        if state == "syncing":
+            self._spin.start(self.SPIN_MS)
+        else:
+            self._spin.stop()
+        self.updateGeometry()
+        self.update()
+
+    def _icon_gap(self, height: float) -> float:
+        """Between symbol and text; the sync mark sticks out to the right."""
+        return height * (0.65 if self.sync else 0.4)
+
+    def _paint_sync_mark(self, painter: QPainter, book: QRectF):
+        """Over the book's upper right corner."""
+        size = book.width() * 0.8
+        left, top = book.right() - size * 0.6, book.top() - size * 0.35
+
+        def at(x, y):
+            return QPointF(left + size * x, top + size * y)
+
+        def pen(color, width):
+            return QPen(color, size * width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin)
+
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        outline = ANTHRACITE if _is_green(self) else self.palette().color(QPalette.ColorRole.Window)
+        if self.sync == "syncing":
+            circle = QRectF(at(0.25, 0.25), at(0.75, 0.75))
+            painter.setPen(pen(outline, 0.32))
+            painter.drawEllipse(circle)
+            text_color = self.palette().color(QPalette.ColorRole.WindowText)
+            painter.setPen(pen(BUTTON_SYMBOL_COLOR if _is_green(self) else text_color, 0.12))
+            turn = time.monotonic() % 1.0  # one turn a second
+            painter.drawArc(circle, round(-turn * 360 * 16), 270 * 16)
+        else:
+            path = QPainterPath()
+            if self.sync == "synced":
+                path.addPolygon(QPolygonF([at(0.25, 0.52), at(0.43, 0.70), at(0.76, 0.34)]))
+            else:
+                path.addPolygon(QPolygonF([at(0.33, 0.33), at(0.67, 0.67)]))
+                path.addPolygon(QPolygonF([at(0.67, 0.33), at(0.33, 0.67)]))
+            painter.strokePath(path, pen(outline, 0.42))
+            painter.strokePath(path, pen(SYNCED_COLOR if self.sync == "synced" else UNSYNCED_COLOR, 0.2))
+        painter.restore()
 
     def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
                     tint: QColor | None = None, bold: bool = False, side: str | None = None, star: bool = False):
@@ -2686,7 +2695,7 @@ class StatusField(QAbstractButton):
         pad = metrics.height() * 0.7
         width = pad * 2 + metrics.horizontalAdvance(self.text())
         if self.icon_name:
-            width += icon + metrics.height() * 0.4
+            width += icon + self._icon_gap(metrics.height())
         if self.star:
             width += metrics.height() * (0.35 + 2 * STAR_FIELD_RADIUS)
         return QSize(math.ceil(width), math.ceil(metrics.height() * 2.0))
@@ -2733,9 +2742,11 @@ class StatusField(QAbstractButton):
                 painter.strokePath(path, QPen(QColor("#9e9e9e"), 1.6))
                 painter.fillPath(path, QColor("#ffffff") if self.side == "White" else QColor("#000000"))
                 painter.restore()
+                if self.sync:
+                    self._paint_sync_mark(painter, square)
             else:
                 _paint_icon(painter, self.icon_name, square, color)
-            x += icon + metrics.height() * 0.4
+            x += icon + self._icon_gap(metrics.height())
         painter.setFont(font)
         painter.setPen(color)
         width = metrics.horizontalAdvance(self.text())
@@ -2871,7 +2882,7 @@ class LinkLabel(QLabel):
 
 
 class IconField(StatusField):
-    """A status bar field holding only a symbol (board flip, engine).
+    """A status bar field holding only a symbol (the engine).
     make_icon(size, color) -> QIcon."""
 
     def __init__(self, make_icon, parent=None):
@@ -2917,7 +2928,8 @@ class IconField(StatusField):
 
 class EngineButton(IconField):
     """The engine in the status bar: a click switches it on or off. On, the
-    symbol is lime and glows, as in the Android app.
+    symbol is lime and glows, as in the Android app; the evaluation
+    is a field of its own next to it (EvaluationField).
 
     unavailableClicked is emitted instead of switching while no engine is
     there. Not done via setEnabled(False): a disabled widget gets no
@@ -2956,25 +2968,54 @@ class EngineButton(IconField):
         super().mouseReleaseEvent(event)
 
 
-def _short_book_name(path: str) -> str:
-    """A book's file name for the status bar, as in the Android app: without
-    ".bin", at most 8 characters, longer names cut with "…"."""
+class EvaluationField(StatusField):
+    """The engine's evaluation in the status bar, there while the engine
+    runs; a click plays its best move."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.bold = True
+        self._room_for = ""  # the text the field has room for
+        self.hide()
+
+    def set_evaluation(self, text: str, keep_room: bool = False):
+        """keep_room: another value follows at once (a new position), so the
+        field stays as it is meanwhile, empty, instead of flickering."""
+        self.setText(text)
+        if text or not keep_room:
+            self._room_for = text
+        self.setVisible(bool(self._room_for))
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        metrics = QFontMetricsF(self._font())
+        spare = metrics.horizontalAdvance(self._room_for) - metrics.horizontalAdvance(self.text())
+        return QSize(size.width() + math.ceil(max(0.0, spare)), size.height())
+
+
+def _book_name(path: str) -> str:
+    """A book's file name for the status bar: whole, without ".bin"."""
     name = os.path.basename(path)
-    if name.lower().endswith(".bin"):
-        name = name[:-4]
-    return name if len(name) <= 8 else name[:8] + "…"
+    return name[:-4] if name.lower().endswith(".bin") else name
 
 
 class NoteEdit(QPlainTextEdit):
     """The note on the board's position, a few lines of plain text below the
     lists: editable in build mode, read-only in view mode; in train mode the
-    position's training hint, editable."""
+    position's training hint, editable.
+
+    It has the keyboard only while the user writes: from a click into it
+    until a click anywhere else (or Esc). Otherwise the letters are the
+    window's shortcuts (V, B, T, S, F, E, H)."""
 
     LINES = 3  # taller notes scroll
 
     def __init__(self, font: QFont, parent=None):
         super().__init__(parent)
         self.setFont(font)  # the move lists' font
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # never by itself, e.g. as the window opens
         self.setTabChangesFocus(True)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         metrics = self.fontMetrics()
@@ -2988,6 +3029,22 @@ class NoteEdit(QPlainTextEdit):
             self.clearFocus()  # back to the board and its keys
             return
         super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        QApplication.instance().installEventFilter(self)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        super().focusOutEvent(event)
+
+    def eventFilter(self, obj, event):
+        # while it has the focus: a click elsewhere in the window (most of it
+        # takes no focus itself) ends the writing
+        if (event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget)
+                and obj is not self and not self.isAncestorOf(obj) and obj.window() is self.window()):
+            self.clearFocus()
+        return super().eventFilter(obj, event)
 
 
 class MainWindow(QMainWindow):
@@ -3076,16 +3133,18 @@ class MainWindow(QMainWindow):
             # (Windows) draw; the keys work through window-wide shortcuts
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        # engine and board flip: symbols in the status bar (see below)
+        # the engine: a symbol in the status bar (see below)
         self.engine_toggle = EngineButton()
-        self.btn_flip = IconField(lambda size, color: _make_flip_icon(size, color))
-        self.btn_flip.setToolTip("Flip board (F)")
+        self.eval_field = EvaluationField()
+        self.eval_field.setToolTip("Evaluation from White's point of view (search depth)\n"
+                                   "Click: play the engine's best move")
+        self.eval_field.clicked.connect(self._play_engine_move)
+        self._engine_move: chess.Move | None = None  # its best move in the position on the board
 
         self.btn_start.clicked.connect(self.goto_start)
         self.btn_back.clicked.connect(self.step_back)
         self.btn_forward.clicked.connect(self.step_forward)
         self.btn_end.clicked.connect(self.goto_end)
-        self.btn_flip.clicked.connect(self.board_widget.flip)
         self.engine_toggle.toggled.connect(self._on_engine_toggle_changed)
         self.engine_toggle.unavailableClicked.connect(self._explain_no_engine)
 
@@ -3167,9 +3226,12 @@ class MainWindow(QMainWindow):
             (Qt.Key.Key_End, self.goto_end),
         ):
             QShortcut(QKeySequence(key), self, activated=slot)
-        # f = flip board, e = engine on/off; Shift variants so caps lock /
-        # uppercase works too
-        for letter, slot in (("F", self.board_widget.flip), ("E", self._on_engine_key), ("H", self._toggle_hint)):
+        # f = flip board, e = engine on/off, h = hint, v/b/t/s = the modes;
+        # Shift variants so caps lock / uppercase works too
+        for letter, slot in (
+            ("F", self.board_widget.flip), ("E", self._on_engine_key), ("H", self._toggle_hint),
+            *((key, lambda mode=mode: self._set_mode(mode)) for mode, key in MODE_KEYS.items()),
+        ):
             for seq in (letter, f"Shift+{letter}"):
                 QShortcut(QKeySequence(seq), self, activated=slot)
 
@@ -3182,34 +3244,25 @@ class MainWindow(QMainWindow):
         # between eval, message and book path); the sections need none.
         self.statusBar().setStyleSheet("QStatusBar::item { border: none; }")
         # The status line of the Android app, at the bottom: the mode (click:
-        # choose the mode), the engine's evaluation (while the engine runs;
-        # click: engine off), the opening's name, messages (check, mate,
+        # choose the mode), the engine (click: on/off), its evaluation (while it
+        # runs; click: play its best move), the opening's name, messages (check, mate,
         # autoplay) and the open book (click: the other side's book). Permanent widgets: Qt clears
         # the temporary message slot whenever a menu opens.
         self.mode_field = StatusField()
         self.mode_field.setToolTip("Change Mode")
         self.mode_field.clicked.connect(self._show_mode_menu)
-        self.eval_field = StatusField()
-        self.eval_field.setToolTip("Engine evaluation from White's point of view (search depth); click: engine off")
-        self.eval_field.clicked.connect(lambda: self.engine_toggle.setChecked(False))
-        self.eval_field.hide()
         # the opening the line is in (ECO code and name), from Lichess' table
         self.opening_names = _load_opening_names()
         self.opening_label = StatusText(lambda: self.book_field._font())  # as the book's name
         self.opening_label.setContentsMargins(6, 0, 6, 0)
-        self.status_label = QLabel()  # short messages ("Synced"), in the size of the fields' text
+        self.status_label = QLabel()  # short messages ("Check"), in the size of the fields' text
         status_font = QFont(self.status_label.font())
         status_font.setPointSizeF(status_font.pointSizeF() * 1.15)
         self.status_label.setFont(status_font)
         self.status_label.setContentsMargins(6, 0, 6, 0)
-        # Sync Books: "Synced", "Unsynced", "Offline · unsynced" (click: sync)
-        self.sync_label = ClickableLabel()
-        self.sync_label.setFont(status_font)
-        self.sync_label.setContentsMargins(6, 0, 6, 0)
-        self.sync_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sync_label.clicked.connect(self._sync_books)
-        self.sync_label.hide()
+        # Sync Books: shown as a mark on the book field's symbol
         self._sync_state: str | None = None
+        self._sync_tip = ""
         self._auto_sync = AutoSync()  # when to sync by itself, see _check_synced
         self._sync_background = False  # the sync going on doesn't lock the window
         self._after_sync = None  # what the user asked for during such a sync
@@ -3220,13 +3273,11 @@ class MainWindow(QMainWindow):
         self.book_field = StatusField()
         self.book_field.clicked.connect(self._switch_book)
         self.statusBar().addWidget(ManualSizeGrip(self, left=True))
-        # the four fields on the left, the engine last, next to its evaluation
+        # the fields on the left, the engine and its evaluation last
         self.statusBar().addWidget(self.mode_field)
-        self.statusBar().addWidget(self.btn_flip)
         self.statusBar().addWidget(self.book_field)
         self.statusBar().addWidget(self.engine_toggle)
         self.statusBar().addWidget(self.eval_field)
-        self.statusBar().addWidget(self.sync_label)
         self.statusBar().addWidget(self.status_label)
         self.statusBar().addWidget(self.opening_label, 1)  # at the right end
         self.opening_label.setFixedHeight(self.book_field.sizeHint().height())  # as the fields
@@ -3327,11 +3378,12 @@ class MainWindow(QMainWindow):
 
     def _show_mode_menu(self):
         """The mode field: View / Build / Train, with the app's symbols,
-        colors and descriptions; the current one is ticked."""
+        colors, keys (they work in the open menu, too) and descriptions; the
+        current one is ticked."""
         menu = QMenu(self)
         for mode, (label, icon, description, _dark, _light) in MODES.items():
             star = " ★" if mode == "STAR" else ""
-            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}{star}  –  {description}")
+            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}{star} (&{MODE_KEYS[mode]})  –  {description}")
             action.setCheckable(True)
             action.setChecked(mode == self.mode)
             action.triggered.connect(lambda _checked, mode=mode: self._set_mode(mode))
@@ -3560,7 +3612,9 @@ class MainWindow(QMainWindow):
         Stockfish can be found, e.g. running from source without one."""
         available = self._engine_path() is not None
         self.engine_toggle.set_unavailable(not available)
-        tip = "Engine (E)" if available else self.NO_ENGINE_HINT
+        tip = "Engine on/off (E)" if available else self.NO_ENGINE_HINT
+        if not self.engine_toggle.isEnabled():
+            tip = "No engine while training: it would give the answers away"
         self.engine_toggle.setToolTip(tip)
 
     def _on_engine_key(self):
@@ -3703,7 +3757,7 @@ class MainWindow(QMainWindow):
         if training and not opened:
             self._start_training()
         if self._google_token():
-            self._sync_books(quiet=True)  # and the status bar's word for both books
+            self._sync_books(quiet=True)  # and the sync mark for both books
 
     def _fetch_book(self, book: DriveBook, side: str) -> bool:
         """Copies the book from Drive and opens it; False if the user keeps
@@ -3790,17 +3844,22 @@ class MainWindow(QMainWindow):
         return [path for path in map(self._book_slot, ("White", "Black")) if path]
 
     def _set_sync_state(self, state: str | None, tip: str = ""):
-        """The status bar's sync word: "syncing", "synced", "unsynced",
-        "offline"; None (not signed in): nothing shown."""
+        """The mark on the book symbol: "syncing", "synced", "unsynced",
+        "offline"; None (not signed in): no mark. The tooltip says it in words."""
         self._sync_state = state
-        if state is None:
-            self.sync_label.hide()
-            return
-        self.sync_label.setText({"syncing": "Syncing…", "synced": "Synced", "unsynced": "Unsynced",
-                                 "offline": "Offline · unsynced"}[state])
-        self.sync_label.setToolTip(tip or ("Your books are the same as on Google Drive" if state == "synced"
-                                           else "Click to sync your books with Google Drive"))
-        self.sync_label.show()
+        self._sync_tip = "" if state is None else "\n".join(filter(None, (
+            {"syncing": "Syncing…", "synced": "Synced with Google Drive", "unsynced": "Unsynced",
+             "offline": "Offline, unsynced"}[state],
+            tip,
+            "Sync now: Ctrl+Shift+S" if state in ("unsynced", "offline") else "")))
+        self.book_field.set_sync(state)
+        self._update_book_tip()
+
+    def _update_book_tip(self):
+        other = "Black" if self.book_side == "White" else "White"
+        tip = (f"{self.book.path}\n{self.book_side} book; click: "
+               + (f"switch to the {other} book" if self._book_slot(other) else f"load a {other} book"))
+        self.book_field.setToolTip(f"{tip}\n\n{self._sync_tip}" if self._sync_tip else tip)
 
     def _watch_book(self):
         """Shows what another program changed in the open book, e.g. a second
@@ -3827,7 +3886,7 @@ class MainWindow(QMainWindow):
             return
         books = self._synced_books()
         if self._sync_state == "synced" and self._auto_sync.unsynced(books):
-            self._set_sync_state("unsynced", "Changed since the last sync; click to sync now")
+            self._set_sync_state("unsynced", "Changed since the last sync")
         due = self._auto_sync.due(books)
         if due and QApplication.activeModalWidget() is None:
             self._sync_in_background(due)
@@ -3854,7 +3913,7 @@ class MainWindow(QMainWindow):
             then()
 
     def _show_sync_outcome(self, outcome: dict):
-        """The status bar's word after a sync."""
+        """The sync mark after a sync."""
         if not self._google_token():  # withdrawn, or signed out meanwhile
             self._set_sync_state(None)
         elif outcome.get("offline"):
@@ -3910,8 +3969,7 @@ class MainWindow(QMainWindow):
                 self.status_label.setText("No books to sync")
             return
         self._sync_quiet = quiet
-        self._sync_training = self.mode in TRAIN_MODES
-        if self._sync_training:
+        if self.mode in TRAIN_MODES:
             self._stop_training()
         state_dir = self._sync_state_dir()
         self._set_sync_state("syncing")
@@ -3979,7 +4037,7 @@ class MainWindow(QMainWindow):
             self._load_book(self.book.path)  # the open book as merged
             self._rebuild_board()
             self.refresh()
-        if self._sync_training:
+        if self.mode in TRAIN_MODES:  # as it is now: the mode may have changed during the sync
             self._start_training()
         self._show_sync_outcome(outcome)
         if self._sync_problems and not self._sync_quiet:
@@ -4352,6 +4410,7 @@ class MainWindow(QMainWindow):
         if self.engine_active:
             self.engine_toggle.setChecked(False)  # no engine while training
         self.engine_toggle.setEnabled(False)
+        self._update_engine_availability()  # the tooltip
         self._train_start = self.ply
         self._your_turn = False
         self._train_busy = False
@@ -4374,6 +4433,7 @@ class MainWindow(QMainWindow):
         self._show_hint_lit(False)
         self.board_widget.set_mark(None)
         self.engine_toggle.setEnabled(True)
+        self._update_engine_availability()
         self._rebuild_board()  # a wrong move may be on show
 
     def _train_later(self, ms: int, step):
@@ -4393,7 +4453,7 @@ class MainWindow(QMainWindow):
             self._your_turn = False
             if self.ply == self._train_start:
                 if session.star_only and not self.book.has_stars():
-                    self._set_train_text("No star lines yet: right-click a book move and choose Star")
+                    self._set_train_text("No star lines yet: right-click a book move and choose ★-move")
                 elif session.star_only:
                     self._set_train_text("No star lines from here")
                 else:
@@ -4531,12 +4591,20 @@ class MainWindow(QMainWindow):
         self.board_widget.set_engine_arrow(None)
         self.refresh()
 
-    def _on_engine_best_move(self, from_square: int, to_square: int):
-        self.board_widget.set_engine_arrow((from_square, to_square))
+    def _on_engine_best_move(self, board: chess.Board, move: chess.Move):
+        if self.engine_active and board == self.board:
+            self._engine_move = move
+            self.board_widget.set_engine_arrow((move.from_square, move.to_square))
 
-    def _on_engine_evaluation(self, text: str):
-        if self.engine_active:  # ignore late signals queued before the engine was stopped
-            self._set_evaluation(text)
+    def _on_engine_evaluation(self, board: chess.Board, text: str):
+        if self.engine_active and board == self.board:
+            self.eval_field.set_evaluation(text)
+
+    def _play_engine_move(self):
+        """The evaluation field: plays the engine's best move (the blue
+        arrow), as if the user had made it on the board."""
+        if self._engine_move is not None:
+            self.play_move(self._engine_move)
 
     def _on_engine_error(self, message: str):
         self._stop_engine()
@@ -4797,9 +4865,9 @@ class MainWindow(QMainWindow):
             self._delete_move(entry)
 
     def _add_star_action(self, menu: QMenu, entry: BookEntry) -> QAction:
-        """The "Star" switch of a book move: marks it, and every move after
+        """The "★-move" switch of a book move: marks it, and every move after
         it, as a star line that train mode asks more often."""
-        action = menu.addAction("Star")
+        action = menu.addAction("★-move")
         action.setCheckable(True)
         action.setChecked(self.book.is_starred(entry))
         action.setToolTip("Important line: asked more often in Train mode")
@@ -4851,7 +4919,9 @@ class MainWindow(QMainWindow):
         self.board_widget.animate_to_position()
         self.board_widget.set_hover_arrow(None)
         self.board_widget.set_engine_arrow(None)
-        self._set_evaluation("")  # stale until the engine reports for the new position
+        # stale until the engine reports for the new position (it won't when the game is over)
+        self._engine_move = None
+        self.eval_field.set_evaluation("", keep_room=self.engine_active and not self.board.is_game_over())
         self._populate_move_list()
         self._update_line_table()
         self._show_note()
@@ -4900,11 +4970,6 @@ class MainWindow(QMainWindow):
                 transposition_plies.add(ply)
         self.line_table.set_line(sans, self.ply, transposition_plies)
 
-    def _set_evaluation(self, text: str):
-        """The evaluation field: shown while the engine runs and has a value."""
-        self.eval_field.set_content(text, bold=True)
-        self.eval_field.setVisible(bool(text) and self.engine_active)
-
     def _update_status(self):
         board = self.board
         if board.is_checkmate():
@@ -4920,12 +4985,9 @@ class MainWindow(QMainWindow):
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
         self.mode_field.set_content(label, icon, color, tint=color, bold=True, star=self.mode == "STAR")
-        self.book_field.set_content(_short_book_name(self.book.path), "book", side=self.book_side)
-        other = "Black" if self.book_side == "White" else "White"
-        self.book_field.setToolTip(
-            f"{self.book.path}\n{self.book_side} book; click: "
-            + (f"switch to the {other} book" if self._book_slot(other) else f"load a {other} book")
-        )
+        self.book_field.set_content(_book_name(self.book.path), "book", side=self.book_side)
+        self._update_book_tip()
+
 
 def main():
     book_path = sys.argv[1] if len(sys.argv) > 1 else None
