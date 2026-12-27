@@ -169,6 +169,7 @@ class _HomePageState extends State<HomePage> {
 
   /// Sync Books: a mark on the book button's symbol; null when not signed in.
   _SyncState? _syncState;
+  bool _startSync = false; // the sync at startup, until the book is open
   Timer? _syncWatch;
   bool _syncChecking = false;
   Future<void>? _backgroundSync; // the one going on; it doesn't lock the screen
@@ -203,8 +204,12 @@ class _HomePageState extends State<HomePage> {
     _syncWatch = Timer.periodic(const Duration(seconds: 2), (_) => _checkSynced());
     final side = settings.activeBook;
     if (side != null && _hasBook(side)) {
+      _startSync = settings.googleSignedIn;
       (settings.googleSignedIn ? _syncBooks(quiet: true, reactivate: false) : Future<void>.value())
           .then((_) => _activate(side))
+          .whenComplete(() {
+            if (mounted) setState(() => _startSync = false);
+          })
           .then((_) => _restoreSession(side));
     }
     // after a crash or an error: offer to send a report
@@ -1414,6 +1419,21 @@ class _HomePageState extends State<HomePage> {
       _message('Could not save the note: $error');
     });
   }
+
+  /// In the note box's place while the books are synced before they open
+  /// (at startup, or by hand); the circle turns below it.
+  Widget _syncBox({required bool oneLine}) => Container(
+    height: (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8, // less the margin around it
+    margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+    alignment: Alignment.topLeft, // and as wide as the screen
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(12)),
+    child: Text(
+      'Syncing books…',
+      maxLines: 1,
+      style: Theme.of(context).textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3)),
+    ),
+  );
 
   /// The note box below the board, two lines high: tap in and write
   /// (build mode: the note, train mode: the training hint); view mode shows
@@ -3049,7 +3069,9 @@ class _HomePageState extends State<HomePage> {
                       // opening and the note), the book moves right above
                       // the buttons, the room left over between them
                       if (_transpositions == null) ...[
-                        if (_activeBook != null && !_opening)
+                        if (_startSync || _opening && _syncState == _SyncState.syncing)
+                          _syncBox(oneLine: layout.oneLineNote)
+                        else if (_activeBook != null && !_opening)
                           _viewMode
                               ? _viewBox(oneLine: layout.oneLineNote, room: tooLow ? 0 : constraints.maxHeight - height)
                               : _noteBox(oneLine: layout.oneLineNote && !writing),
@@ -3057,7 +3079,7 @@ class _HomePageState extends State<HomePage> {
                       ],
                       if (_transpositions != null)
                         Expanded(child: _transpositionPanel())
-                      else if (_opening)
+                      else if (_opening || _startSync)
                         SizedBox(
                           height: layout.strip,
                           child: const Center(child: CircularProgressIndicator()),
