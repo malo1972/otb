@@ -3385,30 +3385,34 @@ class _SideBook extends StatelessWidget {
   const _SideBook({required this.side, required this.fontSize, this.sync});
 
   final BookSide side;
-  final double fontSize; // the top line's text: the symbols are as high as its capitals and digits
+  final double fontSize; // the top line's text: the symbols are as high as its capitals
   final _SyncState? sync;
 
   @override
   Widget build(BuildContext context) {
     final state = sync;
     final high = MediaQuery.textScalerOf(context).scale(fontSize) * 0.711; // Roboto's capitals
-    // the symbols don't fill their 24 x 24 boxes: the book with its outline
-    // is 16.7 high, a cloud 16
-    final size = high * 24 / 16.7;
+    // in their 24 x 24 boxes a cloud is 16 high; the book counts from the top
+    // of the fold (6.2) to the pages' lower outer corners (18.6), the pages'
+    // curves reach a bit beyond the text
+    final size = high * 24 / 12.4;
     final mark = high * 24 / 16;
     return Semantics(
       label: '${side.marker} book${state == null ? '' : ', ${state.label}'}',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          PathIcon(
-            bookSymbol,
-            size: size,
-            color: side == BookSide.white ? const Color(0xFFFFFFFF) : const Color(0xFF000000),
-            outline: const Color(0xFF9E9E9E),
+          Transform.translate(
+            offset: Offset(0, -size * 0.4 / 24), // the middle of 6.2 and 18.6 is not the box's
+            child: PathIcon(
+              bookSymbol,
+              size: size,
+              color: side == BookSide.white ? const Color(0xFFFFFFFF) : const Color(0xFF000000),
+              outline: const Color(0xFF9E9E9E),
+            ),
           ),
           if (state != null) ...[
-            SizedBox(width: size * 0.3),
+            SizedBox(width: high * 0.43),
             SizedBox.square(
               dimension: mark,
               child: switch (state) {

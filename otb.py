@@ -3053,13 +3053,14 @@ class EvaluationField(StatusField):
 class BookField(StatusField):
     """The open book, as in the Android app: a book, white or black for its
     side, and next to it the sync state (signed in to Google Drive): a cloud
-    (SYNC_MARKS) or a spinner, all as high as the capitals and digits of the
-    other fields. Always the same size."""
+    (SYNC_MARKS) or a spinner, as high as the capitals of the other fields.
+    Always the same size."""
 
     SPIN_MS = 40  # the syncing spinner's step
-    # in heights of a digit; the symbols don't fill their 24 x 24 boxes: the
-    # book with its outline is 16.7 high, a cloud 16
-    BOOK, MARK, GAP = 24 / 16.7, 24 / 16, 0.45
+    # in heights of a capital: in their 24 x 24 boxes a cloud is 16 high; the
+    # book counts from the top of the fold (6.2) to the pages' lower outer
+    # corners (18.6), the pages' curves reach a bit beyond the text
+    BOOK, MARK, GAP = 24 / 12.4, 24 / 16, 0.45
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3088,15 +3089,15 @@ class BookField(StatusField):
         return QSize(math.ceil(width), super().sizeHint().height())
 
     def _text_box(self) -> QRectF:
-        """Where the capitals and digits of the other fields' (bold) text are, from top to bottom."""
+        """Where the capitals of the other fields' (bold) text are, from top to bottom."""
         font = self._font()
         font.setBold(True)
         metrics = QFontMetricsF(font)
         baseline = (self.height() - metrics.height()) / 2 + metrics.ascent()
         outline = QPainterPath()
-        outline.addText(0, 0, font, "0")
-        digit = outline.boundingRect()  # its top is negative: above the baseline
-        return QRectF(0, baseline + digit.top(), self.width(), digit.height())
+        outline.addText(0, 0, font, "V")
+        capital = outline.boundingRect()  # its top is negative: above the baseline
+        return QRectF(0, baseline + capital.top(), self.width(), capital.height())
 
     def paintEvent(self, event):
         super().paintEvent(event)  # the field itself; it has no text
@@ -3109,7 +3110,7 @@ class BookField(StatusField):
         left = middle.x() - both / 2
         # outlined in grey, so the black book shows on a dark background
         painter.save()
-        painter.translate(left, middle.y() - size / 2)
+        painter.translate(left, text.bottom() - size * 18.6 / 24)
         painter.scale(size / 24, size / 24)
         path = _icon_path("book")
         painter.strokePath(path, QPen(QColor("#9e9e9e"), 1.6))
