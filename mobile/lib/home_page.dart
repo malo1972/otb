@@ -2514,43 +2514,81 @@ class _HomePageState extends State<HomePage> {
 
   final _modeKey = GlobalKey(); // the mode button in the top line
 
-  /// The mode button: a small window under it with the four modes, the
-  /// current one tinted. A tap outside (or Back) closes it, the mode stays.
-  Future<void> _chooseMode() async {
+  bool _modeOpen = false; // its list is open
+
+  /// The mode button is a drop-down: the list of the four modes hangs on it,
+  /// as wide as the button, the current one tinted. Choosing one closes it;
+  /// a tap elsewhere (or Back) closes it too, and the mode stays.
+  Future<void> _chooseMode(double fontSize) async {
     final button = _modeKey.currentContext!.findRenderObject()! as RenderBox;
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final corner = button.localToGlobal(Offset(0, button.size.height + 4), ancestor: overlay);
-    final chosen = await showMenu<_Mode>(
+    final overlay = Navigator.of(context, rootNavigator: true).overlay!.context.findRenderObject()! as RenderBox;
+    final box = button.localToGlobal(Offset.zero, ancestor: overlay) & button.size;
+    setState(() => _modeOpen = true);
+    final chosen = await showGeneralDialog<_Mode>(
       context: context,
-      position: RelativeRect.fromLTRB(corner.dx, corner.dy, overlay.size.width - corner.dx, 0),
-      color: _buttonColor,
-      menuPadding: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      items: [
-        for (final mode in _Mode.values)
-          PopupMenuItem(
-            value: mode,
-            padding: EdgeInsets.zero,
-            child: Container(
-              height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              color: mode == _mode ? const Color(0x24FFFFFF) : null,
-              child: Row(
-                children: [
-                  mode.icon(size: 24),
-                  const SizedBox(width: 12),
-                  Text(
-                    mode.star ? 'Train Star' : mode.label,
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: mode.color),
-                  ),
-                ],
+      barrierDismissible: true,
+      barrierLabel: 'Close',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 120),
+      transitionBuilder: (context, animation, _, child) => child,
+      pageBuilder: (context, animation, _) => Stack(
+        children: [
+          Positioned(
+            left: box.left,
+            top: box.bottom,
+            width: box.width,
+            // rolls down out of the button
+            child: SizeTransition(
+              sizeFactor: animation,
+              alignment: Alignment.topCenter,
+              child: Material(
+                color: _buttonColor,
+                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Divider(height: 1, thickness: 1, color: Color(0x33FFFFFF)),
+                    for (final mode in _Mode.values)
+                      InkWell(
+                        onTap: () => Navigator.pop(context, mode),
+                        child: Ink(
+                          height: 48,
+                          padding: EdgeInsets.symmetric(horizontal: fontSize * 0.45),
+                          color: mode == _mode ? const Color(0x24FFFFFF) : null,
+                          child: Row(
+                            children: [
+                              mode.icon(size: fontSize * 1.25),
+                              SizedBox(width: fontSize * 0.35),
+                              Expanded(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    mode.star ? 'Train Star' : mode.label,
+                                    style: TextStyle(
+                                      fontSize: fontSize,
+                                      fontWeight: FontWeight.bold,
+                                      color: mode.color,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-      ],
+        ],
+      ),
     );
-    if (chosen != null && mounted) _setMode(chosen);
+    if (!mounted) return;
+    setState(() => _modeOpen = false);
+    if (chosen != null) _setMode(chosen);
   }
 
   List<Widget> _bookItems() => [
@@ -2822,15 +2860,22 @@ class _HomePageState extends State<HomePage> {
     final book = _activeBook;
     final target = _switchTarget;
     // a field: rounded, anthracite as the buttons, as high as a button (the
-    // line's height less its padding), a third of the line's width
-    Widget field({Key? key, required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
+    // line's height less its padding), a third of the line's width; [open]:
+    // its drop-down list hangs on it
+    Widget field({
+      Key? key,
+      bool open = false,
+      required Widget child,
+      required VoidCallback onTap,
+      required String tooltip,
+    }) => Tooltip(
       key: key,
       message: tooltip,
       child: SizedBox(
         height: height - 8, // the line's height less its padding
         child: Material(
           color: _buttonColor,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: open ? const BorderRadius.vertical(top: Radius.circular(8)) : BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
@@ -2843,7 +2888,7 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     // a symbol and a text that is cut with "…" when the field is too
-    // narrow; [trailing] after the text (Train Star's star)
+    // narrow; [trailing] after the text (the drop-down's arrow)
     Widget content(Widget symbol, String text, TextStyle style, {Widget? trailing}) {
       return Row(
         mainAxisSize: MainAxisSize.min,
@@ -2872,11 +2917,17 @@ class _HomePageState extends State<HomePage> {
                   : field(
                       key: _modeKey,
                       tooltip: 'Change Mode',
-                      onTap: _chooseMode,
+                      open: _modeOpen,
+                      onTap: () => _chooseMode(size),
                       child: content(
                         _mode.icon(size: size * 1.25),
                         _mode.label,
                         TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
+                        trailing: Icon(
+                          _modeOpen ? Icons.arrow_drop_up : Icons.arrow_drop_down,
+                          size: size * 1.4,
+                          color: const Color(0xCCFFFFFF),
+                        ),
                       ),
                     ),
             ),
