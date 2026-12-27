@@ -53,7 +53,14 @@ Future<void> showAbout(BuildContext context) async {
                       TextSpan(text: 'Version $version\n\n'),
                       const TextSpan(text: 'Free and open-source software, licensed under the '),
                       link('GNU GPL v3', 'https://www.gnu.org/licenses/gpl-3.0.html'),
-                      const TextSpan(text: '.\nYou may use, share and modify it free of charge.\n\n'),
+                      const TextSpan(text: '.\nYou may use, share and modify it free of charge.'),
+                    ],
+                  ),
+                ),
+                const Divider(height: 28),
+                Text.rich(
+                  TextSpan(
+                    children: [
                       const TextSpan(text: 'Engine evaluation by '),
                       link('Stockfish', 'https://stockfishchess.org'),
                       const TextSpan(text: '.'),
@@ -64,7 +71,7 @@ Future<void> showAbout(BuildContext context) async {
                 Text.rich(
                   TextSpan(
                     children: [
-                      const TextSpan(text: 'For downloading desktop versions and the user manual, see the '),
+                      const TextSpan(text: 'For the desktop versions (Win, Linux, Mac) and user manual, see the '),
                       link('project page', 'https://gambitgear.ch/projects/opening-tree-builder.html'),
                       const TextSpan(text: '.'),
                     ],
