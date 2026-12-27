@@ -453,11 +453,7 @@ class _HomePageState extends State<HomePage> {
   /// The star button: stars the move that led to the position, or takes
   /// its star away (any mode).
   Future<void> _toggleStar() async {
-    if (_activeBook == null) return;
-    if (_ply == 0) {
-      _message('Play a move first: the star marks the move that led here');
-      return;
-    }
+    if (_activeBook == null || _ply == 0) return; // the button is off then
     if (!_star.book) {
       _message('Not a book move: only book moves get a star');
       return;
@@ -3159,6 +3155,9 @@ class _HomePageState extends State<HomePage> {
     }
 
     final lime = Theme.of(context).colorScheme.primary;
+    // the star marks the move that led here: none in the starting position
+    final canStar = _activeBook != null && _ply > 0;
+    final starLit = canStar && (_starFound || _star.own || _star.line);
     // every button but the menu button closes an open menu first
     Widget button(Widget icon, String tooltip, VoidCallback? onPressed, {Color? color, bool keepsMenu = false}) =>
         Expanded(
@@ -3205,13 +3204,10 @@ class _HomePageState extends State<HomePage> {
               // on a star line: lime and glowing, as the buttons that are
               // switched on; solid on the starred move itself
               button(
-                Glow(
-                  on: _starFound || _star.own || _star.line,
-                  child: Icon(_star.own ? Icons.star : Icons.star_border),
-                ),
+                Glow(on: starLit, child: Icon(_star.own ? Icons.star : Icons.star_border)),
                 _star.own ? 'Remove Star' : 'Star This Move',
-                _activeBook == null ? null : _toggleStar,
-                color: _starFound || _star.own || _star.line ? lime : null,
+                canStar ? _toggleStar : null,
+                color: starLit ? lime : null,
               ),
               button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
               button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length)),
