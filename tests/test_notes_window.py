@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 import chess
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
@@ -120,6 +120,25 @@ class NotesWindowTest(unittest.TestCase):
                 press("b")
                 self.assertEqual(w.mode, "BUILD")
                 w.goto_start()
+
+    def test_the_mode_menu_by_key_arrows_and_mouse(self):
+        def by_key(menu):
+            QTest.keyClick(menu, Qt.Key.Key_B)
+
+        def by_arrows(menu):
+            for key in (Qt.Key.Key_Down, Qt.Key.Key_Down, Qt.Key.Key_Down, Qt.Key.Key_Return):
+                QTest.keyClick(menu, key)
+
+        def by_mouse(menu):
+            pos = menu.actionGeometry(menu.actions()[3]).center()
+            QTest.mouseMove(menu, pos)
+            QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=pos)
+
+        for use, mode in ((by_key, "BUILD"), (by_arrows, "TRAIN"), (by_mouse, "STAR")):
+            with self.subTest(mode=mode):
+                QTimer.singleShot(50, lambda: use(QApplication.activePopupWidget()))
+                self.w._show_mode_menu()
+                self.assertEqual(self.w.mode, mode)
 
     def test_keys_change_the_mode_and_flip_the_board(self):
         self.w.activateWindow()

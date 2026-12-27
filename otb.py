@@ -148,6 +148,7 @@ from PyQt6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidgetAction,
     QWidget,
     QStackedWidget,
     QGraphicsBlurEffect,
@@ -704,6 +705,7 @@ class BoardWidget(QWidget):
         self.hover_square: int | None = None
         self.dragging = False
         self.press_pos: QPoint | None = None
+        self._deselect = False  # pressed on the selected piece: a click deselects it, a drag moves it
         self.drag_label: QSvgWidget | None = None
         self._drag_label_size = 0
 
@@ -1190,11 +1192,10 @@ class BoardWidget(QWidget):
             return
         board = self.get_board()
 
+        self._deselect = square == self.selected
         if self.selected is not None:
             if square == self.selected:
-                self.selected = None
-                self.press_pos = None
-                self.redraw()
+                self.press_pos = pos  # the release tells whether it was a click or a drag
                 return
             move = self._build_move(board, self.selected, square)
             if move in board.legal_moves:
@@ -1255,6 +1256,9 @@ class BoardWidget(QWidget):
         self.press_pos = None
 
         if not was_dragging:
+            if self._deselect:
+                self.selected = None
+                self.redraw()
             return
 
         self._end_drag_label()
@@ -1853,7 +1857,54 @@ class TranspositionsDialog(QDialog):
         copy_action = menu.addAction("Copy PGN")
         if menu.exec(self.list_widget.mapToGlobal(pos)) == copy_action:
             # '*' = PGN result terminator (unknown)
-            QApplication.clipboard().setText(f"{item.text()} *\n")
+            _copy_text(f"{item.text()} *\n", self, self.list_widget.mapToGlobal(pos))
+
+
+class CopiedNote(QWidget):
+    """A small box over the window, "Copied to clipboard" with a green tick,
+    that goes away by itself. It takes neither clicks nor the keyboard."""
+
+    SHOW_MS = 1000
+    TEXT = "Copied to clipboard"
+
+    def __init__(self, window: QWidget, pos: QPoint):
+        super().__init__(window)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        font = QFont(self.font())
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        self.setFont(font)
+        metrics = QFontMetricsF(font)
+        self.resize(math.ceil(metrics.horizontalAdvance(self.TEXT) + metrics.height() * 3.0),
+                    math.ceil(metrics.height() * 2.2))
+        # around pos (global), but inside the window
+        corner = window.mapFromGlobal(pos) - self.rect().center()
+        self.move(max(0, min(corner.x(), window.width() - self.width())),
+                  max(0, min(corner.y(), window.height() - self.height())))
+        QTimer.singleShot(self.SHOW_MS, self.deleteLater)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(FRAME_COLOR, 1.0))
+        painter.setBrush(ANTHRACITE)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+        unit = QFontMetricsF(self.font()).height()
+        left, top = unit * 0.7, (self.height() - unit) / 2
+        tick = QPolygonF([QPointF(left + unit * x, top + unit * y) for x, y in ((0.05, 0.55), (0.35, 0.85), (0.95, 0.2))])
+        painter.setPen(QPen(SYNCED_COLOR, unit * 0.18, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline(tick)
+        painter.setPen(BUTTON_SYMBOL_COLOR)
+        painter.drawText(QRectF(self.rect()).adjusted(left + unit * 1.45, 0, 0, 0),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.TEXT)
+
+
+def _copy_text(text: str, widget: QWidget, pos: QPoint):
+    """To the clipboard, confirmed in widget's window at pos (global)."""
+    QApplication.clipboard().setText(text)
+    CopiedNote(widget.window(), pos)
 
 
 class FenSearchDialog(QDialog):
@@ -2968,6 +3019,75 @@ class EngineButton(IconField):
         super().mouseReleaseEvent(event)
 
 
+class ModeRow(QWidget):
+    """A row of the mode menu: symbol, name and star as the mode field shows
+    them, then the mode's key and what the mode does, white and not bold,
+    starting at the same place in every row.
+    The menu itself handles mouse and keys."""
+
+    def __init__(self, mode: str, field: StatusField, current: bool, menu: QMenu):
+        super().__init__(menu)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        label, self.icon_name, description, _dark, _light = MODES[mode]
+        self.color = _mode_color(mode, field)
+        self.star = mode == "STAR"
+        self.label, self.rest = label, f"({MODE_KEYS[mode]}) {description}"
+        self.current = current
+        self.action: QAction | None = None  # its entry in the menu
+        font = QFont(field.font())
+        font.setPointSizeF(font.pointSizeF() * 1.15)  # as StatusField._font
+        self.rest_font = QFont(font)
+        self.rest_font.setBold(False)  # said explicitly, or the painter takes the row's bold
+        font.setBold(True)
+        self.setFont(font)
+
+    def _layout(self) -> tuple[float, float, float, float]:
+        """x of the name, of the star's centre and of the rest; the width."""
+        metrics = QFontMetricsF(self.font())
+        height = metrics.height()
+        name = height * (0.7 + 1.25 + 0.4)
+        star = name + metrics.horizontalAdvance(self.label) + height * (0.35 + STAR_FIELD_RADIUS)
+        # the widest name, Train Star's with its star, sets where the rest starts
+        end = name + max(
+            metrics.horizontalAdvance(label) + (height * (0.35 + 2 * STAR_FIELD_RADIUS) if mode == "STAR" else 0)
+            for mode, (label, *_) in MODES.items())
+        rest_metrics = QFontMetricsF(self.rest_font)
+        rest = end + rest_metrics.horizontalAdvance(" ") * 1.5
+        return name, star, rest, rest + rest_metrics.horizontalAdvance(self.rest) + height * 0.7
+
+    def sizeHint(self):
+        return QSize(math.ceil(self._layout()[3]) + 3, math.ceil(QFontMetricsF(self.font()).height() * 2.0))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        hovered = self.action is not None and self.parent().activeAction() is self.action
+        green = _is_green(self)
+        if hovered or self.current:  # the current mode in a field, as in the status bar
+            if green:
+                tint = QColor(ANTHRACITE_HOVER if hovered else ANTHRACITE)
+            else:
+                tint = QColor(self.color)
+                tint.setAlphaF(0.22 if hovered else 0.12)
+            painter.setPen(QPen(FRAME_COLOR, 1.0) if green and self.current else Qt.PenStyle.NoPen)
+            painter.setBrush(tint)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5), 6, 6)
+        name, star, rest, _width = self._layout()
+        height = QFontMetricsF(self.font()).height()
+        middle = self.height() / 2
+        icon = height * 1.25
+        _paint_icon(painter, self.icon_name, QRectF(height * 0.7, middle - icon / 2, icon, icon), self.color)
+        rest_color = BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText)
+        for x, text, font, color in ((name, self.label, self.font(), self.color),
+                                     (rest, self.rest, self.rest_font, rest_color)):
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(QRectF(x, 0, self.width(), self.height()),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        if self.star:
+            painter.fillPath(_star_path(QPointF(star, middle), height * STAR_FIELD_RADIUS), STAR_COLOR)
+
+
 class EvaluationField(StatusField):
     """The engine's evaluation in the status bar, there while the engine
     runs; a click plays its best move."""
@@ -3377,16 +3497,18 @@ class MainWindow(QMainWindow):
             self.refresh()  # the move list shows mastery bars in View and Build alike
 
     def _show_mode_menu(self):
-        """The mode field: View / Build / Train, with the app's symbols,
-        colors, keys (they work in the open menu, too) and descriptions; the
-        current one is ticked."""
+        """The mode field: View / Build / Train / Train Star, looking as they
+        do in the field, with their keys (they work in the open menu, too)
+        and descriptions; the current one is framed."""
         menu = QMenu(self)
-        for mode, (label, icon, description, _dark, _light) in MODES.items():
-            star = " ★" if mode == "STAR" else ""
-            action = menu.addAction(_material_icon(icon, _mode_color(mode, self)), f"{label}{star} (&{MODE_KEYS[mode]})  –  {description}")
-            action.setCheckable(True)
-            action.setChecked(mode == self.mode)
+        for mode in MODES:
+            row = ModeRow(mode, self.mode_field, mode == self.mode, menu)
+            action = QWidgetAction(menu)
+            action.setText(f"&{MODE_KEYS[mode]}")  # not shown: the key
+            action.setDefaultWidget(row)
+            row.action = action
             action.triggered.connect(lambda _checked, mode=mode: self._set_mode(mode))
+            menu.addAction(action)
         menu.exec(self.mode_field.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def _build_menu(self):
@@ -4783,10 +4905,10 @@ class MainWindow(QMainWindow):
             board = chess.Board()
             for move in moves:
                 board.push(move)
-            QApplication.clipboard().setText(board.fen())
+            _copy_text(board.fen(), self, self.line_table.viewport().mapToGlobal(pos))
         elif chosen == copy_pgn_action:
             # '*' = PGN result terminator (unknown), as in the Transpositions dialog
-            QApplication.clipboard().setText(f"{chess.Board().variation_san(moves)} *\n")
+            _copy_text(f"{chess.Board().variation_san(moves)} *\n", self, self.line_table.viewport().mapToGlobal(pos))
 
     def _set_animation_speed(self, speed: str):
         self.board_widget.set_animation_speed(speed)
