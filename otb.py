@@ -476,7 +476,6 @@ MODES = {
 }
 TRAIN_MODES = ("TRAIN", "STAR")
 STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
-STAR_OUTLINE_COLOR = QColor("#b07800")
 STAR_FLASH_MS = 1400
 EXIT_SYNC_S = 10  # closing OTB: how long sending the last changes may take, the window is gone already
 SYNC_WATCH_MS = 2000  # how often the status bar checks whether the books changed since the sync
@@ -950,11 +949,8 @@ class BoardWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setOpacity(alpha)
         center = board.center()
-        shadow = _star_path(QPointF(center.x(), center.y() + size * 0.04), size / 2)
-        painter.fillPath(shadow, QColor(0, 0, 0, 90))
         star = _star_path(center, size / 2)
-        painter.fillPath(star, STAR_COLOR)
-        painter.strokePath(star, QPen(STAR_OUTLINE_COLOR, max(1.5, size * 0.025)))
+        painter.fillPath(star, LIME)  # plain, without a rim or shadow
         painter.restore()
 
     def _paint_user_shapes(self, painter: QPainter):
@@ -2667,6 +2663,26 @@ class StatusText(QWidget):
                          self.shown_text())
 
 
+def _capitals(font: QFont, height: float) -> tuple[float, float]:
+    """Top and height of the capitals of a text in the middle of a field
+    this high (measured on a V)."""
+    metrics = QFontMetricsF(font)
+    baseline = (height - metrics.height()) / 2 + metrics.ascent()
+    outline = QPainterPath()
+    outline.addText(0, 0, font, "V")
+    capital = outline.boundingRect()  # its top is negative: above the baseline
+    return baseline + capital.top(), capital.height()
+
+
+def _mode_symbol_box(font: QFont, x: float, height: float) -> QRectF:
+    """The square of a mode's symbol before its name: View's eye (from 4 to
+    19 in its 24 x 24 box) is as high as the name's capital, the other
+    symbols keep their proportion to it, as in the Android app."""
+    top, high = _capitals(font, height)
+    size = high * 24 / 15
+    return QRectF(x, top - size * 4 / 24, size, size)
+
+
 class StatusField(QAbstractButton):
     """A field of the status bar, as in the Android app's status line: a
     rounded area with a faint background (stronger under the mouse) that
@@ -2700,7 +2716,7 @@ class StatusField(QAbstractButton):
 
     def sizeHint(self):
         metrics = QFontMetricsF(self._font())
-        icon = metrics.height() * 1.25
+        icon = _mode_symbol_box(self._font(), 0, 0).width()
         pad = metrics.height() * 0.7
         width = pad * 2 + metrics.horizontalAdvance(self.text())
         if self.icon_name:
@@ -2735,12 +2751,10 @@ class StatusField(QAbstractButton):
         font = self._font()
         metrics = QFontMetricsF(font)
         x = rect.left() + metrics.height() * 0.7
-        mid = rect.center().y()
         if self.icon_name:
-            icon = metrics.height() * 1.25
-            square = QRectF(x, mid - icon / 2, icon, icon)
+            square = _mode_symbol_box(font, x, self.height())
             _paint_icon(painter, self.icon_name, square, self.icon_color or color)
-            x += icon + metrics.height() * 0.4
+            x += square.width() + metrics.height() * 0.4
         painter.setFont(font)
         painter.setPen(color)
         width = metrics.horizontalAdvance(self.text())
@@ -2984,7 +2998,7 @@ class ModeRow(QWidget):
         """x of the name and of the rest; the width."""
         metrics = QFontMetricsF(self.font())
         height = metrics.height()
-        left = height * (0.7 + 1.25 + 0.4)
+        left = height * (0.7 + 0.4) + _mode_symbol_box(self.font(), 0, 0).width()
         # the widest name sets where the rest starts
         end = left + max(metrics.horizontalAdvance(name) for name, *_ in MODES.values())
         rest_metrics = QFontMetricsF(self.rest_font)
@@ -3010,9 +3024,7 @@ class ModeRow(QWidget):
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 2.5, -1.5, -2.5), 6, 6)
         name, rest, _width = self._layout()
         height = QFontMetricsF(self.font()).height()
-        middle = self.height() / 2
-        icon = height * 1.25
-        _paint_icon(painter, self.icon_name, QRectF(height * 0.7, middle - icon / 2, icon, icon),
+        _paint_icon(painter, self.icon_name, _mode_symbol_box(self.font(), height * 0.7, self.height()),
                     self.icon_color)
         rest_color = BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText)
         for x, text, font, color in ((name, self.label, self.font(), self.color),
@@ -3092,12 +3104,8 @@ class BookField(StatusField):
         """Where the capitals of the other fields' (bold) text are, from top to bottom."""
         font = self._font()
         font.setBold(True)
-        metrics = QFontMetricsF(font)
-        baseline = (self.height() - metrics.height()) / 2 + metrics.ascent()
-        outline = QPainterPath()
-        outline.addText(0, 0, font, "V")
-        capital = outline.boundingRect()  # its top is negative: above the baseline
-        return QRectF(0, baseline + capital.top(), self.width(), capital.height())
+        top, high = _capitals(font, self.height())
+        return QRectF(0, top, self.width(), high)
 
     def paintEvent(self, event):
         super().paintEvent(event)  # the field itself; it has no text
