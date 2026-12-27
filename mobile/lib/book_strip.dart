@@ -185,6 +185,18 @@ class _BookStripState extends State<BookStrip> {
         alignment: Alignment.center,
         clipBehavior: Clip.none, // the glow of a starred move's frame reaches past the strip
         children: [
+          // a starred move in the window: light around the frame, none inside
+          // it, and behind the moves next to it, so all stay easy to read
+          // (always in the list: the strip after it must keep its place, or
+          // it would lose its scroll position)
+          IgnorePointer(
+            child: CustomPaint(
+              painter: window != null && _current < widget.moves.length && widget.moves[_current].starred
+                  ? _FrameGlow(lime)
+                  : null,
+              size: Size(window?.width ?? 0, widget.frameHeight),
+            ),
+          ),
           LayoutBuilder(
             builder: (context, constraints) => NotificationListener<ScrollNotification>(
               onNotification: _onScroll,
@@ -233,17 +245,12 @@ class _BookStripState extends State<BookStrip> {
           // the window: fixed in the middle, as wide as the move in it
           if (window != null)
             IgnorePointer(
-              child: CustomPaint(
-                // a starred move in the window: its frame glows (along the
-                // frame only, not behind the move)
-                painter: _current < widget.moves.length && widget.moves[_current].starred ? _FrameGlow(lime) : null,
-                child: Container(
-                  width: window.width,
-                  height: widget.frameHeight,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: lime, width: 2),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+              child: Container(
+                width: window.width,
+                height: widget.frameHeight,
+                decoration: BoxDecoration(
+                  border: Border.all(color: lime, width: 2),
+                  borderRadius: BorderRadius.circular(10),
                 ),
               ),
             ),
@@ -336,7 +343,7 @@ class _MasteryBar extends StatelessWidget {
   );
 }
 
-/// A glow along a rounded frame, as wide as the window's frame.
+/// A glow around the window's rounded frame, on its outside only.
 class _FrameGlow extends CustomPainter {
   const _FrameGlow(this.color);
 
@@ -345,8 +352,16 @@ class _FrameGlow extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final frame = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(10));
+    // the inside is cut out (up to the middle of the 2 px frame drawn on top)
+    canvas.save();
+    canvas.clipPath(
+      Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect((Offset.zero & size).inflate(80))
+        ..addRRect(frame.deflate(1)),
+    );
     // a wide halo, a bright glow along the frame, the frame itself brighter
-    for (final (width, blur, alpha) in const [(18.0, 16.0, 0.9), (9.0, 6.0, 1.0), (4.0, 1.5, 1.0)]) {
+    for (final (width, blur, alpha) in const [(20.0, 13.0, 1.0), (11.0, 6.0, 1.0), (5.0, 2.0, 1.0)]) {
       canvas.drawRRect(
         frame,
         Paint()
@@ -356,6 +371,7 @@ class _FrameGlow extends CustomPainter {
           ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur),
       );
     }
+    canvas.restore();
   }
 
   @override

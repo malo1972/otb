@@ -2358,7 +2358,7 @@ class _HomePageState extends State<HomePage> {
 
   void _flip() => setState(() => _orientation = _orientation.opposite);
 
-  /// The book a tap on "Switch to ..." opens: the other side's, once both
+  /// The book a tap on the top line's book opens: the other side's, once both
   /// books are selected; null before that.
   BookSide? get _switchTarget {
     final active = _activeBook;
@@ -2421,7 +2421,7 @@ class _HomePageState extends State<HomePage> {
 
   /// The menu: a panel over the board and the strip, above the buttons, so
   /// the menu button stays in reach; it opens and closes the panel.
-  /// Top level: mode, switching books, replay, import, Books, Settings, About.
+  /// Top level: flip, import, Books, Settings, report, About.
   Widget _menuPanel() {
     final theme = Theme.of(context);
     return Material(
@@ -2440,29 +2440,10 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// The top level. The mode and the other side's book are not in it: they
+  /// have their buttons in the top line.
   List<Widget> _mainItems() {
-    // "Switch to ..." is enabled only once both books are selected
-    final target = _switchTarget;
-    final switchSide = target ?? (_activeBook ?? BookSide.white).other;
     return [
-      ListTile(
-        leading: _mode.icon(),
-        title: const Text('Mode'),
-        subtitle: Text(_activeBook == null ? 'Import or create a book first' : '${_mode.label}: ${_mode.description}'),
-        trailing: const Icon(Icons.chevron_right),
-        enabled: _activeBook != null,
-        onTap: () => setState(() => _menuPage = _MenuPage.mode),
-      ),
-      ListTile(
-        leading: const Icon(Icons.swap_horiz),
-        title: Text('Switch to ${switchSide.marker}'),
-        subtitle: Text(target != null ? settings.bookName(target)! : 'Import a White and a Black book first'),
-        enabled: target != null,
-        onTap: () {
-          _closeMenu();
-          _activate(target!);
-        },
-      ),
       ListTile(
         leading: const Icon(Icons.swap_vert),
         title: const Text('Flip Board'),
@@ -2516,12 +2497,22 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
-  /// The header of a menu sub-page: back to the top level.
+  /// One step back in the menu: from a sub-page to the top level; the mode
+  /// page, opened from the top line, just closes.
+  void _menuBack() {
+    if (_menuPage == _MenuPage.main || _menuPage == _MenuPage.mode) {
+      _closeMenu();
+    } else {
+      setState(() => _menuPage = _MenuPage.main);
+    }
+  }
+
+  /// The header of a menu sub-page: a step back.
   List<Widget> _subPageHeader(String title) => [
     ListTile(
       leading: const Icon(Icons.arrow_back),
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-      onTap: () => setState(() => _menuPage = _MenuPage.main),
+      onTap: _menuBack,
     ),
     const Divider(height: 1),
   ];
@@ -2933,10 +2924,8 @@ class _HomePageState extends State<HomePage> {
       canPop: !_menuOpen && _transpositions == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_menuOpen && _menuPage != _MenuPage.main) {
-          setState(() => _menuPage = _MenuPage.main);
-        } else if (_menuOpen) {
-          _closeMenu();
+        if (_menuOpen) {
+          _menuBack();
         } else {
           _closeTranspositions();
         }
