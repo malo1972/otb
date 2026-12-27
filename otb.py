@@ -3051,12 +3051,15 @@ class EvaluationField(StatusField):
 
 
 class BookField(StatusField):
-    """The open book, as in the Android app: a big book, white or black for
-    its side, and next to it the sync state (signed in to Google Drive): a
-    cloud (SYNC_MARKS) or a spinner. Always the same size."""
+    """The open book, as in the Android app: a book, white or black for its
+    side, and next to it the sync state (signed in to Google Drive): a cloud
+    (SYNC_MARKS) or a spinner, all as high as the capitals and digits of the
+    other fields. Always the same size."""
 
     SPIN_MS = 40  # the syncing spinner's step
-    BOOK, MARK, GAP, PAD = 1.65, 1.3, 0.3, 0.525  # in text heights
+    # in heights of a digit; the symbols don't fill their 24 x 24 boxes: the
+    # book with its outline is 16.7 high, a cloud 16
+    BOOK, MARK, GAP = 24 / 16.7, 24 / 16, 0.45
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3080,15 +3083,27 @@ class BookField(StatusField):
         self.update()
 
     def sizeHint(self):
-        width = 2 * self.PAD + self.BOOK + self.GAP + self.MARK
-        return QSize(math.ceil(QFontMetricsF(self._font()).height() * width), super().sizeHint().height())
+        metrics = QFontMetricsF(self._font())
+        width = 2 * 0.7 * metrics.height() + (self.BOOK + self.GAP + self.MARK) * self._text_box().height()
+        return QSize(math.ceil(width), super().sizeHint().height())
+
+    def _text_box(self) -> QRectF:
+        """Where the capitals and digits of the other fields' (bold) text are, from top to bottom."""
+        font = self._font()
+        font.setBold(True)
+        metrics = QFontMetricsF(font)
+        baseline = (self.height() - metrics.height()) / 2 + metrics.ascent()
+        outline = QPainterPath()
+        outline.addText(0, 0, font, "0")
+        digit = outline.boundingRect()  # its top is negative: above the baseline
+        return QRectF(0, baseline + digit.top(), self.width(), digit.height())
 
     def paintEvent(self, event):
         super().paintEvent(event)  # the field itself; it has no text
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        unit = QFontMetricsF(self._font()).height()
-        middle = QRectF(self.rect()).center()
+        text = self._text_box()
+        unit, middle = text.height(), text.center()
         size = self.BOOK * unit
         both = size + (self.GAP + self.MARK) * unit if self.sync else size
         left = middle.x() - both / 2
@@ -3112,7 +3127,7 @@ class BookField(StatusField):
         color = BUTTON_SYMBOL_COLOR if _is_green(self) else self.palette().color(QPalette.ColorRole.WindowText)
         painter.setPen(QPen(color, box.width() * 0.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        room = box.width() * 0.19
+        room = (box.width() - box.width() / self.MARK) / 2 + box.width() * 0.05  # as high as a cloud
         turn = time.monotonic() % 1.0  # one turn a second
         painter.drawArc(box.adjusted(room, room, -room, -room), round(-turn * 360 * 16), 270 * 16)
 

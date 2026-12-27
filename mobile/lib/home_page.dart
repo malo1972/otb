@@ -2938,7 +2938,7 @@ class _HomePageState extends State<HomePage> {
                       tooltip: target != null ? 'Switch to ${target.marker}' : 'Import a White and a Black book first',
                       onTap: () =>
                           target != null ? _activate(target) : _message('Import a White and a Black book first'),
-                      child: _SideBook(side: book, size: size * 1.9, sync: _syncState),
+                      child: _SideBook(side: book, fontSize: size, sync: _syncState),
                     ),
             ),
           ],
@@ -3382,16 +3382,20 @@ class _Layout {
 /// black one shows on the dark status line. Signed in to Google Drive, the
 /// [sync] state is next to it: a cloud, or a spinner while syncing.
 class _SideBook extends StatelessWidget {
-  const _SideBook({required this.side, required this.size, this.sync});
+  const _SideBook({required this.side, required this.fontSize, this.sync});
 
   final BookSide side;
-  final double size;
+  final double fontSize; // the top line's text: the symbols are as high as its capitals and digits
   final _SyncState? sync;
 
   @override
   Widget build(BuildContext context) {
     final state = sync;
-    final mark = size * 0.8;
+    final high = MediaQuery.textScalerOf(context).scale(fontSize) * 0.711; // Roboto's capitals
+    // the symbols don't fill their 24 x 24 boxes: the book with its outline
+    // is 16.7 high, a cloud 16
+    final size = high * 24 / 16.7;
+    final mark = high * 24 / 16;
     return Semantics(
       label: '${side.marker} book${state == null ? '' : ', ${state.label}'}',
       child: Row(
@@ -3404,13 +3408,17 @@ class _SideBook extends StatelessWidget {
             outline: const Color(0xFF9E9E9E),
           ),
           if (state != null) ...[
-            SizedBox(width: size * 0.2),
+            SizedBox(width: size * 0.3),
             SizedBox.square(
               dimension: mark,
               child: switch (state) {
                 _SyncState.syncing => Padding(
-                  padding: EdgeInsets.all(mark * 0.16),
-                  child: const CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFFFFFFF)),
+                  padding: EdgeInsets.all((mark - high) / 2),
+                  child: const CircularProgressIndicator(
+                    strokeWidth: 2,
+                    strokeAlign: CircularProgressIndicator.strokeAlignInside,
+                    color: Color(0xFFFFFFFF),
+                  ),
                 ),
                 _SyncState.synced => Icon(Icons.cloud_done, size: mark, color: const Color(0xFF2ED649)),
                 _SyncState.unsynced => Icon(Icons.cloud_upload, size: mark, color: const Color(0xFFFFB020)),
