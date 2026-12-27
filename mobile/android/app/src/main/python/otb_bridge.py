@@ -130,7 +130,7 @@ def reset_mastery() -> str:
 
 def train_start(line: str, user_color: str, star_only: bool = False) -> str:
     """Starts training in the position after `line`; the user plays
-    user_color ("White" or "Black"); star_only: Train Star mode, star lines
+    user_color ("White" or "Black"); star_only: Stars mode, star lines
     only. {"stars": the book has star lines}."""
     global _session
     color = chess.WHITE if user_color == "White" else chess.BLACK

@@ -335,7 +335,7 @@ class CoreBridge {
 
   /// Starts training in the position after [line]; the user plays
   /// [userColor] ("White" or "Black").
-  /// [starOnly]: Train Star mode. True when the book has star lines.
+  /// [starOnly]: Stars mode. True when the book has star lines.
   static Future<bool> trainStart(List<NormalMove> line, String userColor, {bool starOnly = false}) async {
     final json = jsonDecode(
       await _invoke('train_start', [line.map((m) => m.uci).join(' '), userColor, starOnly]) ?? '{}',

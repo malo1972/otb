@@ -146,7 +146,7 @@ class StarRewardTest(StarTestCase):
 
 
 class StarOnlyTest(StarTestCase):
-    """Train Star mode: only star lines are asked and played."""
+    """Stars mode: only star lines are asked and played."""
 
     def session(self, line=""):
         return fmt.TrainingSession(self.book, chess.WHITE, board_after(line), DAY, random.Random(3), star_only=True)
@@ -181,7 +181,7 @@ class StarOnlyTest(StarTestCase):
 
 
 class StarRotationTest(StarTestCase):
-    """Train Star asks every star equally often, whatever the weights."""
+    """Stars mode asks every star equally often, whatever the weights."""
 
     def setUp(self):
         super().setUp()

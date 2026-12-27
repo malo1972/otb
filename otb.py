@@ -472,7 +472,7 @@ MODES = {
     "VIEW": ("View", "view", "Explore the book, moves are not saved", "#8da7b1", "#4f6e7a"),
     "BUILD": ("Build", "build", "Every move you play is saved to the book", "#e06060", "#b83232"),
     "TRAIN": ("Train", "train", "Play your book moves from memory", "#8cc060", "#3f7f1e"),
-    "STAR": ("Train", "star", "Train only your star lines", "#8cc060", "#3f7f1e"),  # the star in lime
+    "STAR": ("Stars", "star", "Train only your star lines", "#8cc060", "#3f7f1e"),  # the star in lime
 }
 TRAIN_MODES = ("TRAIN", "STAR")
 STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
@@ -509,7 +509,7 @@ def _hover_row_color(widget: QWidget | None) -> QColor:
 
 
 def _mode_symbol_color(mode: str, widget: QWidget) -> QColor:
-    """As the mode's text; Train Star's star is lime, as in the Android app."""
+    """As the mode's text; Stars mode's star is lime, as in the Android app."""
     return LIME if mode == "STAR" else _mode_color(mode, widget)
 
 
@@ -2967,10 +2967,10 @@ class ModeRow(QWidget):
     def __init__(self, mode: str, field: StatusField, current: bool, menu: QMenu):
         super().__init__(menu)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        _label, self.icon_name, description, _dark, _light = MODES[mode]
+        label, self.icon_name, description, _dark, _light = MODES[mode]
         self.color = _mode_color(mode, field)
         self.icon_color = _mode_symbol_color(mode, field)
-        self.label, self.rest = self._name(mode), f"({MODE_KEYS[mode]}) {description}"
+        self.label, self.rest = label, f"({MODE_KEYS[mode]}) {description}"
         self.current = current
         self.action: QAction | None = None  # its entry in the menu
         font = QFont(field.font())
@@ -2980,20 +2980,16 @@ class ModeRow(QWidget):
         font.setBold(True)
         self.setFont(font)
 
-    @staticmethod
-    def _name(mode: str) -> str:
-        return "Train Star" if mode == "STAR" else MODES[mode][0]
-
     def _layout(self) -> tuple[float, float, float]:
         """x of the name and of the rest; the width."""
         metrics = QFontMetricsF(self.font())
         height = metrics.height()
-        name = height * (0.7 + 1.25 + 0.4)
+        left = height * (0.7 + 1.25 + 0.4)
         # the widest name sets where the rest starts
-        end = name + max(metrics.horizontalAdvance(self._name(mode)) for mode in MODES)
+        end = left + max(metrics.horizontalAdvance(name) for name, *_ in MODES.values())
         rest_metrics = QFontMetricsF(self.rest_font)
         rest = end + rest_metrics.horizontalAdvance(" ") * 1.5
-        return name, rest, rest + rest_metrics.horizontalAdvance(self.rest) + height * 0.7
+        return left, rest, rest + rest_metrics.horizontalAdvance(self.rest) + height * 0.7
 
     def sizeHint(self):
         return QSize(math.ceil(self._layout()[2]) + 3, math.ceil(QFontMetricsF(self.font()).height() * 2.0))
@@ -3488,7 +3484,7 @@ class MainWindow(QMainWindow):
         self.right_stack.setCurrentIndex(1 if mode in TRAIN_MODES else 0)
         if mode in TRAIN_MODES:
             if was_training:
-                self._stop_training()  # Train <-> Train Star: a new session
+                self._stop_training()  # Train <-> Stars mode: a new session
             self._start_training()
         elif was_training:
             self._stop_training()
@@ -3497,7 +3493,7 @@ class MainWindow(QMainWindow):
             self.refresh()  # the move list shows mastery bars in View and Build alike
 
     def _show_mode_menu(self):
-        """The mode field: View / Build / Train / Train Star, looking as they
+        """The mode field: View / Build / Train / Stars mode, looking as they
         do in the field, with their keys (they work in the open menu, too)
         and descriptions; the current one is framed."""
         menu = QMenu(self)

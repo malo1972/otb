@@ -1733,7 +1733,7 @@ class _HomePageState extends State<HomePage> {
   int _markCount = 0; // a newer mark is not cleared by an older one's timer
   bool _hint = false; // arrows for the user's book moves
   int _trainRun = 0; // steps of an older run (mode left, book switched) are dropped
-  bool _hasStars = true; // the book has star lines (Train Star mode)
+  bool _hasStars = true; // the book has star lines (Stars mode)
   bool _starFound = false; // this training line found its star move: the star button is lime
   bool _starFlash = false; // the big star on the board
   int _starFlashCount = 0; // a newer flash is not ended by an older one's timer
@@ -2554,24 +2554,18 @@ class _HomePageState extends State<HomePage> {
                         onTap: () => Navigator.pop(context, mode),
                         child: Ink(
                           height: 48,
-                          padding: EdgeInsets.symmetric(horizontal: fontSize * 0.45),
+                          padding: EdgeInsets.symmetric(horizontal: fontSize * 0.4),
                           color: mode == _mode ? const Color(0x24FFFFFF) : null,
                           child: Row(
                             children: [
                               mode.icon(size: fontSize * 1.25),
                               SizedBox(width: fontSize * 0.35),
                               Expanded(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    mode.star ? 'Train Star' : mode.label,
-                                    style: TextStyle(
-                                      fontSize: fontSize,
-                                      fontWeight: FontWeight.bold,
-                                      color: mode.color,
-                                    ),
-                                  ),
+                                child: Text(
+                                  mode.label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold, color: mode.color),
                                 ),
                               ),
                             ],
@@ -2888,8 +2882,8 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     // a symbol and a text that is cut with "…" when the field is too
-    // narrow; [trailing] after the text (the drop-down's arrow)
-    Widget content(Widget symbol, String text, TextStyle style, {Widget? trailing}) {
+    // narrow
+    Widget content(Widget symbol, String text, TextStyle style) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2898,7 +2892,6 @@ class _HomePageState extends State<HomePage> {
           Flexible(
             child: Text(text, style: style, overflow: TextOverflow.ellipsis, maxLines: 1, softWrap: false),
           ),
-          if (trailing != null) ...[SizedBox(width: size * 0.25), trailing],
         ],
       );
     }
@@ -2923,11 +2916,6 @@ class _HomePageState extends State<HomePage> {
                         _mode.icon(size: size * 1.25),
                         _mode.label,
                         TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
-                        trailing: Icon(
-                          _modeOpen ? Icons.arrow_drop_up : Icons.arrow_drop_down,
-                          size: size * 1.4,
-                          color: const Color(0xCCFFFFFF),
-                        ),
                       ),
                     ),
             ),
@@ -3296,17 +3284,17 @@ enum _Mode {
   view('View', Icons.visibility_outlined, _viewTextColor),
   build('Build', Icons.construction, _buildTextColor),
   train('Train', null, _trainTextColor),
-  trainStar('Train', null, _trainTextColor, star: true);
+  trainStar('Stars', null, _trainTextColor, star: true);
 
   const _Mode(this.label, this._icon, this.color, {this.star = false});
   final String label;
   final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
 
-  /// Train Star: a lime star instead of the dumbbell.
+  /// Stars mode: a lime star instead of the dumbbell.
   final bool star;
 
-  /// The mode's symbol in its color (Train Star's in lime).
+  /// The mode's symbol in its color (Stars mode's in lime).
   Widget icon({double? size}) => star
       ? Icon(Icons.star, size: size, color: lime)
       : _icon != null

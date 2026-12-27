@@ -74,8 +74,8 @@
           devices; the one you pick is copied here with its notes and stays in
           sync. OTB offers the list when you sign in on a computer without
           books.</li>
-          <li>Train Star asks your starred lines in turn, so all of them come up
-          equally often.</li>
+          <li>Train Star is now called Stars. It asks your starred lines in
+          turn, so all of them come up equally often.</li>
           <li>Build mode also saves the moves leading to the one you play, if
           they are not in the book yet.</li>
           <li>Changes are synced by themselves: shortly after you made them and
@@ -83,7 +83,7 @@
           moves.</li>
           <li>A cloud next to the book symbol in the status bar shows whether
           your books are synced.</li>
-          <li>Keys for the modes: V view, B build, T train, S Train Star. F
+          <li>Keys for the modes: V view, B build, T train, S Stars. F
           flips the board; its button is gone.</li>
           <li>Two OTB windows with the same book no longer overwrite each
           other's changes.</li>

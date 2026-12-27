@@ -537,7 +537,7 @@ class Book:
         # why the notes file next to the book is not used (another book's
         # notes, unreadable), for a warning; None if all is well
         self.notes_problem: str | None = None
-        # Train Star: how often each starred move came up since the book was opened (see star_target)
+        # Stars mode: how often each starred move came up since the book was opened (see star_target)
         self.star_asked: dict[tuple[int, int, int, int], int] = {}
         self._stamp = self._file_stamp()  # the files as this Book knows them, see changed_outside
         self._key_index: dict[int, list[BookEntry]] | None = None  # see _entries_by_key
@@ -1071,7 +1071,7 @@ class Book:
 
     def star_moves_at(self, board: chess.Board) -> list[tuple[BookEntry, chess.Move]]:
         """The book moves in this position that are on a star line or lead
-        to one: what "Train Star" mode asks and plays."""
+        to one: what Stars mode asks and plays."""
         moves = self.moves_at(board)
         if self.line_starred(board):
             return moves
@@ -1093,7 +1093,7 @@ class Book:
         return found
 
     def star_target(self, board: chess.Board, rng: random.Random | None = None) -> tuple[int, int, int, int] | None:
-        """Train Star: the starred move the next line should lead to -- of
+        """Stars mode: the starred move the next line should lead to -- of
         those that can still come up from board, one that was asked least
         often. None if there is none ahead."""
         keys = self.star_keys()
@@ -1155,7 +1155,7 @@ class Book:
         of each move is the need of the line after it, times its weight
         relative to the most weighted move (at least 0.2), so the main line
         comes first among lines that need the same training. star_only:
-        only moves on star lines or towards them (Train Star mode); target
+        only moves on star lines or towards them (Stars mode); target
         (a star_target): only moves that still lead to that star."""
         moves = self.star_moves_at(board) if star_only else self.moves_at(board)
         if target is not None:
@@ -1364,7 +1364,7 @@ class TrainingSession:
         star_only: bool = False,
     ):
         self.book = book
-        self.star_only = star_only  # Train Star mode: star lines only
+        self.star_only = star_only  # Stars mode: star lines only
         self.user_color = user_color
         self.start = start.copy()
         self.board = start.copy()
@@ -1375,7 +1375,7 @@ class TrainingSession:
         self._star_at_start = book.line_starred(start)
         self._star_found = self._star_at_start
         self.found_star = False  # the last answer was the user's first move on a star line
-        # Train Star: the starred move this line leads to, so that all of them
+        # Stars mode: the starred move this line leads to, so that all of them
         # come up equally often. Not when starting on a star line: then
         # everything after the star is trained, as usual.
         self._target: tuple[int, int, int, int] | None = None
