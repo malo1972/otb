@@ -4,7 +4,6 @@
 // board from chessground), book-move strip, and two rows of buttons below.
 
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io' as io;
 
@@ -26,6 +25,7 @@ import 'core_bridge.dart';
 import 'diagnostics.dart';
 import 'engine.dart';
 import 'glow.dart';
+import 'main.dart' show lime;
 import 'notation_line.dart';
 import 'path_icon.dart';
 import 'settings.dart';
@@ -73,8 +73,7 @@ const _trainTextColor = Color(0xFF8CC060);
 /// Train mode: a right move gets a green check mark, a wrong one a red cross.
 const _rightColor = Color(0xFF22AD38);
 
-/// Stars: the star button, the frames of star lines in the book strip,
-/// Train Star's mark (as the desktop's star).
+/// The star that flashes on the board when a star line is found.
 const _starColor = starColor;
 const _wrongColor = Color(0xFFE05555);
 
@@ -2434,7 +2433,6 @@ class _HomePageState extends State<HomePage> {
           _MenuPage.main => _mainItems(),
           _MenuPage.books => _bookItems(),
           _MenuPage.settings => _settingsItems(),
-          _MenuPage.mode => _modeItems(),
         },
       ),
     );
@@ -2497,10 +2495,9 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
-  /// One step back in the menu: from a sub-page to the top level; the mode
-  /// page, opened from the top line, just closes.
+  /// One step back in the menu: from a sub-page to the top level, from there out.
   void _menuBack() {
-    if (_menuPage == _MenuPage.main || _menuPage == _MenuPage.mode) {
+    if (_menuPage == _MenuPage.main) {
       _closeMenu();
     } else {
       setState(() => _menuPage = _MenuPage.main);
@@ -2517,23 +2514,46 @@ class _HomePageState extends State<HomePage> {
     const Divider(height: 1),
   ];
 
-  List<Widget> _modeItems() => [
-    ..._subPageHeader('Mode'),
-    for (final mode in _Mode.values)
-      ListTile(
-        leading: Icon(mode == _mode ? Icons.radio_button_checked : Icons.radio_button_unchecked),
-        title: Text(
-          mode.star ? 'Train Star' : mode.label,
-          style: TextStyle(color: mode.color, fontWeight: FontWeight.bold),
-        ),
-        subtitle: Text(mode.description),
-        trailing: mode.icon(size: mode.star ? 34 : null), // the star needs room for the dumbbell
-        onTap: () {
-          _closeMenu();
-          _setMode(mode);
-        },
-      ),
-  ];
+  final _modeKey = GlobalKey(); // the mode button in the top line
+
+  /// The mode button: a small window under it with the four modes, the
+  /// current one tinted. A tap outside (or Back) closes it, the mode stays.
+  Future<void> _chooseMode() async {
+    final button = _modeKey.currentContext!.findRenderObject()! as RenderBox;
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final corner = button.localToGlobal(Offset(0, button.size.height + 4), ancestor: overlay);
+    final chosen = await showMenu<_Mode>(
+      context: context,
+      position: RelativeRect.fromLTRB(corner.dx, corner.dy, overlay.size.width - corner.dx, 0),
+      color: _buttonColor,
+      menuPadding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      items: [
+        for (final mode in _Mode.values)
+          PopupMenuItem(
+            value: mode,
+            padding: EdgeInsets.zero,
+            child: Container(
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              color: mode == _mode ? const Color(0x24FFFFFF) : null,
+              child: Row(
+                children: [
+                  mode.icon(size: 24),
+                  const SizedBox(width: 12),
+                  Text(
+                    mode.star ? 'Train Star' : mode.label,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: mode.color),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+    if (chosen != null && mounted) _setMode(chosen);
+  }
 
   List<Widget> _bookItems() => [
     ..._subPageHeader('Books'),
@@ -2813,7 +2833,8 @@ class _HomePageState extends State<HomePage> {
     final target = _switchTarget;
     // a field: rounded, anthracite as the buttons, as high as a button (the
     // line's height less its padding), a third of the line's width
-    Widget field({required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
+    Widget field({Key? key, required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
+      key: key,
       message: tooltip,
       child: SizedBox(
         height: height - 8, // the line's height less its padding
@@ -2859,14 +2880,11 @@ class _HomePageState extends State<HomePage> {
               child: book == null
                   ? const SizedBox.shrink()
                   : field(
+                      key: _modeKey,
                       tooltip: 'Change Mode',
-                      onTap: () => setState(() {
-                        _menuOpen = true;
-                        _menuPage = _MenuPage.mode;
-                      }),
+                      onTap: _chooseMode,
                       child: content(
-                        // Train Star's symbol, the dumbbell in a star, a bit larger
-                        _mode.icon(size: size * (_mode.star ? 1.7 : 1.25)),
+                        _mode.icon(size: size * 1.25),
                         _mode.label,
                         TextStyle(fontSize: size, fontWeight: FontWeight.bold, color: _mode.color),
                       ),
@@ -3234,87 +3252,29 @@ class _HomePageState extends State<HomePage> {
 }
 
 /// The pages of the menu panel.
-enum _MenuPage { main, books, settings, mode }
+enum _MenuPage { main, books, settings }
 
 /// The three modes, each with its board colour (see the colour schemes).
 enum _Mode {
-  view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
-  build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
-  train('Train', 'Play your book moves from memory', null, _trainTextColor),
-  trainStar('Train', 'Train only your star lines', null, _trainTextColor, star: true);
+  view('View', Icons.visibility_outlined, _viewTextColor),
+  build('Build', Icons.construction, _buildTextColor),
+  train('Train', null, _trainTextColor),
+  trainStar('Train', null, _trainTextColor, star: true);
 
-  const _Mode(this.label, this.description, this._icon, this.color, {this.star = false});
+  const _Mode(this.label, this._icon, this.color, {this.star = false});
   final String label;
-  final String description;
   final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
 
-  /// Train Star: a golden star after the label.
+  /// Train Star: a lime star instead of the dumbbell.
   final bool star;
 
-  /// The mode's symbol in its color.
-  Widget icon({double? size}) => _icon != null
+  /// The mode's symbol in its color (Train Star's in lime).
+  Widget icon({double? size}) => star
+      ? Icon(Icons.star, size: size, color: lime)
+      : _icon != null
       ? Icon(_icon, size: size, color: color)
-      : star
-      ? _StarredDumbbell(size: size ?? 24, color: color)
       : PathIcon(exerciseSymbol, size: size, color: color);
-}
-
-/// Train Star's symbol: the dumbbell inside a hollow gold star.
-class _StarredDumbbell extends StatelessWidget {
-  const _StarredDumbbell({required this.size, required this.color});
-
-  final double size;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: size,
-    child: Stack(
-      children: [
-        Positioned.fill(child: CustomPaint(painter: _StarOutline(_starColor))),
-        // in the star's body, a little below the middle
-        Align(
-          alignment: const Alignment(0, 0.16),
-          child: PathIcon(exerciseSymbol, size: size * 0.47, color: color),
-        ),
-      ],
-    ),
-  );
-}
-
-/// A five-pointed star's outline, thin, so the inside has room.
-class _StarOutline extends CustomPainter {
-  const _StarOutline(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final outer = size.width / 2;
-    final inner = outer * 0.5; // a fuller star than the classic 0.38: room inside
-    final center = Offset(size.width / 2, size.height * 0.54);
-    final path = Path();
-    for (var i = 0; i < 10; i++) {
-      final radius = i.isEven ? outer : inner;
-      final angle = -math.pi / 2 + i * math.pi / 5;
-      final point = center + Offset(math.cos(angle) * radius, math.sin(angle) * radius);
-      i == 0 ? path.moveTo(point.dx, point.dy) : path.lineTo(point.dx, point.dy);
-    }
-    path.close();
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = size.width * 0.065
-        ..strokeJoin = StrokeJoin.round
-        ..isAntiAlias = true,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_StarOutline old) => old.color != color;
 }
 
 /// Sync Books' state, under the book's name in the book button.

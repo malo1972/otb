@@ -29,7 +29,7 @@ const _movePadding = _frameMargin + 1;
 
 const _settle = Duration(milliseconds: 150);
 
-/// Gold, as the desktop's star (the big star of train mode, Train Star's mark).
+/// Gold, as the desktop's star (the big star of train mode).
 const starColor = Color(0xFFFFC31F);
 
 class BookStrip extends StatefulWidget {
