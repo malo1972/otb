@@ -2512,13 +2512,10 @@ class _HomePageState extends State<HomePage> {
     const Divider(height: 1),
   ];
 
-  final _modeKey = GlobalKey(); // the mode button in the top line
-
-  bool _modeOpen = false; // its list is open
-
-  /// A mode's symbol and name, in the mode button and in its list. All modes
+  /// A mode's symbol and name, in the mode button and its window. All modes
   /// take the width of the widest name (an [IndexedStack] is as large as its
-  /// largest child), so that centered they stand exactly below each other.
+  /// largest child), so that what follows is aligned and the button's symbol
+  /// keeps its place.
   Widget _modeContent(_Mode mode, double fontSize) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -2542,60 +2539,56 @@ class _HomePageState extends State<HomePage> {
     ],
   );
 
-  /// The mode button is a drop-down: the list of the four modes hangs on it,
-  /// as wide as the button, the current one tinted. Choosing one closes it;
-  /// a tap elsewhere (or Back) closes it too, and the mode stays.
+  /// The choice of the mode, a window in the middle: four sections with the
+  /// mode's symbol, its name and what it does, as in the desktop app's mode
+  /// menu; the current one is framed. Choosing one closes the window; a tap
+  /// elsewhere (or Back) closes it too, and the mode stays.
   Future<void> _chooseMode(double fontSize) async {
-    final button = _modeKey.currentContext!.findRenderObject()! as RenderBox;
-    final overlay = Navigator.of(context, rootNavigator: true).overlay!.context.findRenderObject()! as RenderBox;
-    final box = button.localToGlobal(Offset.zero, ancestor: overlay) & button.size;
-    setState(() => _modeOpen = true);
-    final chosen = await showGeneralDialog<_Mode>(
+    final chosen = await showDialog<_Mode>(
       context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close',
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 120),
-      transitionBuilder: (context, animation, _, child) => child,
-      pageBuilder: (context, animation, _) => Stack(
-        children: [
-          Positioned(
-            left: box.left,
-            top: box.bottom,
-            width: box.width,
-            // rolls down out of the button
-            child: SizeTransition(
-              sizeFactor: animation,
-              alignment: Alignment.topCenter,
-              child: Material(
-                color: _buttonColor,
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Divider(height: 1, thickness: 1, color: Color(0x33FFFFFF)),
-                    for (final mode in _Mode.values)
-                      InkWell(
-                        onTap: () => Navigator.pop(context, mode),
-                        child: Ink(
-                          height: 48,
-                          padding: EdgeInsets.symmetric(horizontal: fontSize * 0.4),
-                          color: mode == _mode ? const Color(0x24FFFFFF) : null,
-                          child: Center(child: _modeContent(mode, fontSize)),
-                        ),
+      builder: (context) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              for (final mode in _Mode.values)
+                Material(
+                  color: _buttonColor,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    side: mode == _mode ? const BorderSide(color: Color(0xB3FFFFFF)) : BorderSide.none,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => Navigator.pop(context, mode),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 72),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Row(
+                        children: [
+                          _modeContent(mode, fontSize),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              mode.description,
+                              style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.normal, color: Colors.white),
+                            ),
+                          ),
+                        ],
                       ),
-                  ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
-    if (!mounted) return;
-    setState(() => _modeOpen = false);
-    if (chosen != null) _setMode(chosen);
+    if (mounted && chosen != null) _setMode(chosen);
   }
 
   List<Widget> _bookItems() => [
@@ -2867,22 +2860,14 @@ class _HomePageState extends State<HomePage> {
     final book = _activeBook;
     final target = _switchTarget;
     // a field: rounded, anthracite as the buttons, as high as a button (the
-    // line's height less its padding), a third of the line's width; [open]:
-    // its drop-down list hangs on it
-    Widget field({
-      Key? key,
-      bool open = false,
-      required Widget child,
-      required VoidCallback onTap,
-      required String tooltip,
-    }) => Tooltip(
-      key: key,
+    // line's height less its padding), a third of the line's width
+    Widget field({required Widget child, required VoidCallback onTap, required String tooltip}) => Tooltip(
       message: tooltip,
       child: SizedBox(
         height: height - 8, // the line's height less its padding
         child: Material(
           color: _buttonColor,
-          borderRadius: open ? const BorderRadius.vertical(top: Radius.circular(8)) : BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
@@ -2905,13 +2890,7 @@ class _HomePageState extends State<HomePage> {
             Expanded(
               child: book == null
                   ? const SizedBox.shrink()
-                  : field(
-                      key: _modeKey,
-                      tooltip: 'Change Mode',
-                      open: _modeOpen,
-                      onTap: () => _chooseMode(size),
-                      child: _modeContent(_mode, size),
-                    ),
+                  : field(tooltip: 'Change Mode', onTap: () => _chooseMode(size), child: _modeContent(_mode, size)),
             ),
             gap,
             Expanded(
@@ -3275,13 +3254,14 @@ enum _MenuPage { main, books, settings }
 
 /// The three modes, each with its board colour (see the colour schemes).
 enum _Mode {
-  view('View', Icons.visibility_outlined, _viewTextColor),
-  build('Build', Icons.construction, _buildTextColor),
-  train('Train', null, _trainTextColor),
-  trainStar('Stars', null, _trainTextColor, star: true);
+  view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
+  build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
+  train('Train', 'Play your book moves from memory', null, _trainTextColor),
+  trainStar('Stars', 'Train only your star lines', null, _trainTextColor, star: true);
 
-  const _Mode(this.label, this._icon, this.color, {this.star = false});
+  const _Mode(this.label, this.description, this._icon, this.color, {this.star = false});
   final String label;
+  final String description; // as in the desktop app
   final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
 
