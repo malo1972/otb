@@ -393,23 +393,21 @@ class WindowTest(unittest.TestCase):
 
     def test_the_mode_changed_during_a_sync_stays(self):
         """Train left while the window's sync runs: it must not go on
-        training (and keep the engine off) behind View mode; and the other
+        training behind View mode; and the other
         way round, training goes on with the merged book."""
         w = self.window
         w._set_mode("TRAIN")
-        self.assertFalse(w.engine_toggle.isEnabled())
+        self.assertIsNotNone(w.training)
         w._sync_books(quiet=True)
         self.assertEqual(w._sync_state, "syncing")
         w._set_mode("VIEW")
         self.settle()
         self.assertIsNone(w.training)
-        self.assertTrue(w.engine_toggle.isEnabled())
         w._sync_books(quiet=True)
         self.assertEqual(w._sync_state, "syncing")
         w._set_mode("TRAIN")
         self.settle()
         self.assertIs(w.training.book, w.book)
-        self.assertFalse(w.engine_toggle.isEnabled())
 
     def test_closing_with_everything_synced_asks_google_nothing(self):
         with mock.patch.object(self.server, "check") as check:

@@ -1747,7 +1747,6 @@ class _HomePageState extends State<HomePage> {
   Future<void> _startTraining() async {
     final run = ++_trainRun;
     _stopAutoplay();
-    if (_engineOn) _toggleEngine(); // no engine while training
     setState(() {
       _transpositions = null;
       _trainStart = _ply;
@@ -3133,7 +3132,7 @@ class _HomePageState extends State<HomePage> {
   ///   menu  play  <  >
   /// Each button shows its touch area as an anthracite rounded field.
   Widget _buttons() {
-    // train mode: the engine stays off, the move buttons start training anew
+    // train mode: the move buttons start training anew
     final train = _trainMode;
     final atStart = _ply == 0;
     final atEnd = _ply >= _line.length;
@@ -3198,7 +3197,7 @@ class _HomePageState extends State<HomePage> {
               button(
                 Glow(on: _engineOn, child: const ImageIcon(AssetImage('assets/engine.png'))),
                 _engineOn ? 'Engine off' : 'Engine on',
-                train ? null : _toggleEngine,
+                _toggleEngine,
                 color: _engineOn ? lime : null,
               ),
               // the star of the move that led here: solid (starred), golden

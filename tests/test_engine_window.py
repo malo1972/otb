@@ -97,6 +97,29 @@ class EngineWindowTest(unittest.TestCase):
         self.click(w.eval_field)
         self.assertEqual([move.uci() for _entry, move in w.book.moves_at(chess.Board())], ["d2d4"])
 
+    def test_the_engine_works_while_training(self):
+        w = self.w
+        for san in ("e4", "d4"):
+            w.book.add_played_move(chess.Board(), chess.Board().parse_san(san))
+        self.click(w.engine_toggle)
+        for mode in ("TRAIN", "STAR", "TRAIN"):
+            w._set_mode(mode)
+            self.assertTrue(w.engine_active)  # stays on
+            self.assertTrue(w.engine_toggle.isEnabled())
+        w._on_engine_key()
+        self.assertFalse(w.engine_active)
+        self.click(w.engine_toggle)
+        self.assertTrue(w._your_turn)  # switching does not disturb the training
+        w.engine_worker.say("c4", "+0.20 (18)")
+        self.click(w.eval_field)  # not in the book: a wrong answer
+        self.assertEqual(self.line(), [])
+        QTest.qWait(700)
+        self.assertEqual(w.engine_worker.board, chess.Board())
+        w.engine_worker.say("e4", "+0.35 (18)")
+        self.click(w.eval_field)
+        self.assertEqual(self.line(), ["e2e4"])
+        self.assertEqual(w.engine_worker.board, w.board)
+
     def test_an_underpromotion_is_played_as_such(self):
         w = self.w
         board = chess.Board()

@@ -3730,14 +3730,9 @@ class MainWindow(QMainWindow):
         Stockfish can be found, e.g. running from source without one."""
         available = self._engine_path() is not None
         self.engine_toggle.set_unavailable(not available)
-        tip = "Engine on/off (E)" if available else self.NO_ENGINE_HINT
-        if not self.engine_toggle.isEnabled():
-            tip = "No engine while training: it would give the answers away"
-        self.engine_toggle.setToolTip(tip)
+        self.engine_toggle.setToolTip("Engine on/off (E)" if available else self.NO_ENGINE_HINT)
 
     def _on_engine_key(self):
-        if self.mode in TRAIN_MODES:
-            return  # no engine while training
         if self.engine_toggle.unavailable:
             self._explain_no_engine()
         else:
@@ -4527,10 +4522,6 @@ class MainWindow(QMainWindow):
         """Starts training in the position on the board."""
         self._train_run += 1
         self._stop_autoplay()
-        if self.engine_active:
-            self.engine_toggle.setChecked(False)  # no engine while training
-        self.engine_toggle.setEnabled(False)
-        self._update_engine_availability()  # the tooltip
         self._train_start = self.ply
         self._your_turn = False
         self._train_busy = False
@@ -4552,8 +4543,6 @@ class MainWindow(QMainWindow):
         self.board_widget.set_hint_arrows([])
         self._show_hint_lit(False)
         self.board_widget.set_mark(None)
-        self.engine_toggle.setEnabled(True)
-        self._update_engine_availability()
         self._rebuild_board()  # a wrong move may be on show
 
     def _train_later(self, ms: int, step):

@@ -85,6 +85,8 @@
           your books are synced.</li>
           <li>Keys for the modes: V view, B build, T train, S Stars. F
           flips the board; its button is gone.</li>
+          <li>The engine can be switched on in every mode, also while
+          training.</li>
           <li>Two OTB windows with the same book no longer overwrite each
           other's changes.</li>
           <li>OTB warns before an empty book replaces one on Google Drive, and
