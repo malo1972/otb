@@ -1,6 +1,5 @@
-"""The desktop app's notes: the note box follows the board; build mode
-writes the note, view mode shows it, train mode shows and writes the
-training hint instead; .otb packages load and export."""
+"""The desktop app's notes: the note box follows the board, shows and
+writes its note in every mode; .otb packages load and export."""
 import os
 import shutil
 import tempfile
@@ -58,24 +57,35 @@ class NotesWindowTest(unittest.TestCase):
         QTest.qWait(otb.NOTE_SAVE_DELAY_MS + 200)
         self.assertEqual(fmt.Book.open(self.path).note(chess.Board()), "Start")
 
-    def test_view_mode_reads_only(self):
-        self.assertTrue(self.w.note_edit.isReadOnly())
-        self.w._set_mode("BUILD")
-        self.assertFalse(self.w.note_edit.isReadOnly())
+    def test_one_note_in_every_mode(self):
+        w = self.w
+        for mode in ("VIEW", "BUILD", "TRAIN", "STAR"):
+            w._set_mode(mode)
+            self.assertTrue(w.note_edit.isVisible())
+            self.assertFalse(w.note_edit.isReadOnly())
+            QTest.mouseClick(w.note_edit.viewport(), Qt.MouseButton.LeftButton)
+            QTest.keyClicks(w.note_edit, mode[0])
+            w.note_edit.clearFocus()
+        self.assertEqual(sorted(w.note_edit.toPlainText()), sorted("VBTS"))
+        w._flush_note()
+        self.assertEqual(sorted(fmt.Book.open(self.path).note(chess.Board())), sorted("VBTS"))
+        self.assertEqual(len(w.book.moves_at(chess.Board())), 1)
 
-    def test_train_mode_shows_and_writes_the_training_hint(self):
-        self.w._set_mode("BUILD")
-        self.type_note("The note")
-        self.w._set_mode("TRAIN")  # White to move at the start: the user's turn
-        self.assertTrue(self.w.note_edit.isVisible())
-        self.assertFalse(self.w.note_edit.isReadOnly())
-        self.assertEqual(self.w.note_edit.toPlainText(), "")  # the note stays hidden
-        self.type_note("Think of the centre")
-        self.w._set_mode("VIEW")
-        book = fmt.Book.open(self.path)
-        self.assertEqual(book.note(chess.Board()), "The note")
-        self.assertEqual(book.note(chess.Board(), "hint"), "Think of the centre")
-        self.assertEqual(self.w.note_edit.toPlainText(), "The note")
+    def test_training_waits_while_a_note_is_written(self):
+        w = self.w
+        w.activateWindow()
+        self.assertTrue(QTest.qWaitForWindowActive(w))
+        w._set_mode("TRAIN")
+        w.play_move(chess.Move.from_uci("e2e4"))
+        QTest.mouseClick(w.note_edit.viewport(), Qt.MouseButton.LeftButton)
+        QTest.keyClicks(w.note_edit, "King's pawn")
+        QTest.qWait(1600)  # the tick, then the other side's move would come
+        self.assertEqual(w.ply, 1)
+        self.assertEqual(w.note_edit.toPlainText(), "King's pawn")
+        QTest.keyClick(w.note_edit, Qt.Key.Key_Escape)
+        QTest.qWait(500)
+        self.assertEqual(w.ply, 2)
+        self.assertEqual(fmt.Book.open(self.path).note(board_after("e4")), "King's pawn")
 
     def test_arrow_keys_edit_the_note_not_the_line(self):
         self.w._set_mode("BUILD")

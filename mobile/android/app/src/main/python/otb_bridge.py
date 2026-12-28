@@ -75,18 +75,16 @@ def export_package(path: str) -> str:
 
 
 def note(line: str) -> str:
-    """The texts on the position after `line`: {"text": note, "hint":
-    training hint} ("" where there is none)."""
+    """The note on the position after `line`: {"text": note, or ""}."""
     board = _board(line)
     if _book is None:
-        return json.dumps({"text": "", "hint": ""})
-    return json.dumps({"text": _book.note(board, "text"), "hint": _book.note(board, "hint")})
+        return json.dumps({"text": ""})
+    return json.dumps({"text": _book.note(board)})
 
 
-def set_note(line: str, text: str, kind: str) -> str:
-    """Writes the note ("text") or the training hint ("hint") on the
-    position after `line`; "" removes it."""
-    _book.set_note(_board(line), text, kind)
+def set_note(line: str, text: str) -> str:
+    """Writes the note on the position after `line`; "" removes it."""
+    _book.set_note(_board(line), text)
     return "{}"
 
 

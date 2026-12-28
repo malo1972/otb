@@ -318,12 +318,12 @@ def scan_pgn_players(path: str) -> dict[str, list[int]]:
 
 
 # --------------------------------------------------------------------------
-# Notes: two texts per position, in a JSON file next to the book
+# Notes: one text per position, in a JSON file next to the book
 # (Najdorf.bin -> Najdorf.notes.json), keyed by the position's Polyglot key
 # like the book itself, so a note always belongs to a position, whatever
-# the move order: the note (written in build mode, shown in view mode) and
-# the training hint (written and shown in train mode). The file carries the book's ID; notes whose ID is not the
-# book's are not shown (Book.notes_problem says why).
+# the move order; it is shown and written in every mode. The file carries
+# the book's ID; notes whose ID is not the book's are not shown
+# (Book.notes_problem says why).
 #
 # Package: book and notes in one file for passing a book on, a zip with the
 # extension .otb holding book.bin, notes.json (if there are notes) and
@@ -335,18 +335,13 @@ PACKAGE_FORMAT = "otb-package"
 FORMAT_VERSION = 1
 PACKAGE_EXTENSION = ".otb"
 MAX_PACKAGE_MEMBER = 256 * 1024 * 1024  # an unpacked book or notes file larger than this is refused
-NOTE_KINDS = ("text", "hint")  # the texts of a position: its note and its training hint
 
 
 @dataclass(frozen=True)
 class Note:
-    """The texts on one position: text (the note) and hint (for training)."""
+    """The note on one position."""
     fen: str
     text: str = ""
-    hint: str = ""
-
-    def get(self, kind: str) -> str:
-        return self.text if kind == "text" else self.hint
 
 
 def notes_path(book_path: str) -> str:
@@ -366,8 +361,7 @@ def _notes_json(notes: dict[int, Note], book_id: int | None, name: str, color: s
         "book_id": format_book_id(book_id),
         "book": name,
         "color": color,
-        "notes": {f"{key:016x}": {"fen": note.fen,
-                                   **{kind: note.get(kind) for kind in NOTE_KINDS if note.get(kind)}}
+        "notes": {f"{key:016x}": {"fen": note.fen, "text": note.text}
                   for key, note in sorted(notes.items())},
     }
     return (json.dumps(document, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
@@ -390,10 +384,12 @@ def parse_notes(data: bytes) -> tuple[str | None, dict, dict[int, Note]]:
         raise ValueError("notes file without notes")
     for key, note in raw.items():
         try:
-            texts = {kind: note.get(kind, "") for kind in NOTE_KINDS}
-            texts = {kind: text if isinstance(text, str) and text.strip() else "" for kind, text in texts.items()}
-            if any(texts.values()):
-                notes[int(key, 16)] = Note(str(note.get("fen", "")), **texts)
+            # up to 1.7 a position also had a training hint: part of its note now
+            text, hint = (t if isinstance(t, str) and t.strip() else "" for t in (note.get("text"), note.get("hint")))
+            if hint and hint not in text:
+                text = f"{text}\n{hint}" if text else hint
+            if text:
+                notes[int(key, 16)] = Note(str(note.get("fen", "")), text)
         except (AttributeError, TypeError, ValueError):
             continue  # one damaged note: skip it, keep the others
     book_id = document.get("book_id")
@@ -532,7 +528,7 @@ class Book:
         self.entries: list[BookEntry] = entries if entries is not None else []
         self.color = color  # "White", "Black", "Both" or None (no marker yet)
         self.book_id = book_id  # given with the first note; None until then
-        # position key -> its note and training hint, from the notes file next to the book
+        # position key -> its note, from the notes file next to the book
         self.notes: dict[int, Note] = {}
         # why the notes file next to the book is not used (another book's
         # notes, unreadable), for a warning; None if all is well
@@ -656,26 +652,21 @@ class Book:
             return
         self.notes = notes
 
-    def note(self, board: chess.Board, kind: str = "text") -> str:
-        """The note ("text") or the training hint ("hint") on the position, or ""."""
+    def note(self, board: chess.Board) -> str:
+        """The note on the position, or ""."""
         note = self.notes.get(chess.polyglot.zobrist_hash(board))
-        return note.get(kind) if note is not None else ""
+        return note.text if note is not None else ""
 
     @_locked
-    def set_note(self, board: chess.Board, text: str, kind: str = "text") -> None:
-        """Writes the note ("text") or the training hint ("hint") on the
-        position; "" removes it. The book gets its ID first if it has none.
+    def set_note(self, board: chess.Board, text: str) -> None:
+        """Writes the note on the position; "" removes it. The book gets its ID first if it has none.
         Another book's notes file in the way is moved aside (renamed), never
         overwritten."""
-        if kind not in NOTE_KINDS:
-            raise ValueError(f"unknown kind of note: {kind}")
         self.take_outside_changes()
         key = chess.polyglot.zobrist_hash(board)
-        old = self.notes.get(key, Note(board.fen()))
-        new = Note(board.fen(), **{k: (text.rstrip() if k == kind else old.get(k)) for k in NOTE_KINDS})
         notes = dict(self.notes)
-        if new.text or new.hint:
-            notes[key] = new
+        if text.rstrip():
+            notes[key] = Note(board.fen(), text.rstrip())
         else:
             notes.pop(key, None)
         if notes == self.notes:

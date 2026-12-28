@@ -1,6 +1,7 @@
 """Syncing books through Google Drive (core/otb_sync.py): merging,
 deciding and conditional uploads with an in-memory Drive, and the Google
 sign-in and Drive calls against a fake Google server."""
+import json
 import os
 import shutil
 import tempfile
@@ -412,14 +413,32 @@ class NotesTest(SyncTestCase):
     def test_notes_both_ways(self):
         self.both_synced("e4 e5")
         self.pc.book().set_note(board_after("e4"), "King's pawn")
-        self.phone.book().set_note(board_after("e4 e5"), "Open game", "hint")
+        self.phone.book().set_note(board_after("e4 e5"), "Open game")
         self.pc.sync()
         self.phone.sync()
         self.pc.sync()
         for device in (self.pc, self.phone):
             book = device.book()
             self.assertEqual(book.note(board_after("e4")), "King's pawn")
-            self.assertEqual(book.note(board_after("e4 e5"), "hint"), "Open game")
+            self.assertEqual(book.note(board_after("e4 e5")), "Open game")
+
+    def test_a_training_hint_of_an_older_version_is_not_doubled(self):
+        """OTB up to 1.7 has a hint beside the note; here it is part of the
+        note, whichever device still writes it."""
+        self.both_synced("e4 e5")
+        self.pc.book().set_note(board_after("e4"), "King's pawn")
+        self.pc.sync()
+        path = fmt.notes_path(self.pc.path)
+        with open(path, encoding="utf-8") as f:
+            document = json.load(f)
+        for note in document["notes"].values():
+            note["hint"] = "Centre first"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(document, f)
+        for device in (self.pc, self.phone, self.pc, self.phone):
+            device.sync()
+        for device in (self.pc, self.phone):
+            self.assertEqual(device.book().note(board_after("e4")), "King's pawn\nCentre first")
 
     def test_same_note_changed_on_both_keeps_both(self):
         self.both_synced("e4 e5")

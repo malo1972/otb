@@ -18,8 +18,8 @@ merged move by move against the base, the copy both had after the last sync
 (kept on the device, see SyncState). What changed on one side only wins:
 added and deleted moves, weights, stars, mastery, notes. Where both changed
 the same thing differently: the higher weight, the more recently trained
-mastery, a star if either set one, both note texts (only the longer one if it
-contains the other). A move deleted on one
+mastery, a star if either set one, both notes on a position (only the longer
+one if it contains the other). A move deleted on one
 side but changed on the other is kept, and so is the line leading to it from
 the start (one device deleted the Sicilian, the other trained the Najdorf:
 the Najdorf stays with its moves from 1.e4 on, the rest of the Sicilian is
@@ -64,7 +64,6 @@ import chess.polyglot
 
 from otb_core import (
     FILE_LOCK,
-    NOTE_KINDS,
     START_KEY,
     BookEntry,
     Note,
@@ -651,20 +650,16 @@ def _both_texts(a: str, b: str) -> str:
 
 def merge_notes(base: dict[int, Note] | None, local: dict[int, Note],
                 remote: dict[int, Note]) -> dict[int, Note]:
-    """The three-way merge of the notes, position by position and text by
-    text; a text both sides changed differently keeps both versions, or only
+    """The three-way merge of the notes, position by
+    position; a note both sides changed differently keeps both versions, or only
     the longer one if it contains the other."""
     base = base or {}
     merged = {}
     for key in list(local) + [k for k in remote if k not in local]:
         b, lo, r = base.get(key), local.get(key), remote.get(key)
-        empty = Note("")
-        texts = {}
-        for kind in NOTE_KINDS:
-            texts[kind] = _three_way((b or empty).get(kind), (lo or empty).get(kind), (r or empty).get(kind),
-                                     _both_texts)
-        if any(texts.values()):
-            merged[key] = Note((lo or r).fen, **texts)
+        text = _three_way(*(note.text if note else "" for note in (b, lo, r)), _both_texts)
+        if text:
+            merged[key] = Note((lo or r).fen, text)
     return merged
 
 

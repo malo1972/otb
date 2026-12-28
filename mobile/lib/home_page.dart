@@ -11,7 +11,6 @@ import 'package:chessground/chessground.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -73,8 +72,6 @@ const _trainTextColor = Color(0xFF8CC060);
 /// Train mode: a right move gets a green check mark, a wrong one a red cross.
 const _rightColor = Color(0xFF22AD38);
 
-/// The star that flashes on the board when a star line is found.
-const _starColor = starColor;
 const _wrongColor = Color(0xFFE05555);
 
 /// The sync mark on the book button's symbol: brighter, as it is small.
@@ -100,7 +97,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Settings get settings => widget.settings;
 
   // The current line: moves as given by the board or the book (castling as
@@ -111,27 +108,23 @@ class _HomePageState extends State<HomePage> {
   int _ply = 0; // moves shown on the board
 
   List<BookMove> _bookMoves = [];
-  // The text box below the book moves: the note on the board's position
-  // (build mode writes it, view mode shows it) or, in train mode, its
-  // training hint (written there). See _loadNote.
+  // The text box below the board: the opening's name and, on a new line,
+  // the note on the board's position, shown and written in every mode. See
+  // _loadNote.
   final _noteController = TextEditingController();
   final _noteFocus = FocusNode();
   Timer? _noteTimer; // writes the text a moment after the last keystroke
   List<NormalMove>? _noteLine; // the position the box's text belongs to
-  String _noteKind = 'text'; // "text" (the note) or "hint" (the training hint)
   bool _noteReady = false; // false while the box loads: no typing into the old text
   int _noteRequest = 0; // answers to older requests are dropped
-  // view mode: the opening the line is in (ECO code, name), above the note
+  final _noteScroll = ScrollController(); // more than two lines scroll
+  bool _keyboardOpen = false;
+  // the opening the line is in (ECO code, name), above the note
   (String, String)? _openingName;
   int _openingRequest = 0;
   final _noteLink = LayerLink(); // the first-time tip points at the note box
 
-  /// The note box allows this many lines, as they wrap in it.
-  static const _noteLines = 2;
-
-  /// The note box's text size, the same in every layout: the keyboard
-  /// makes the screen low (a tighter layout), and the two lines written
-  /// then must stay two lines when it closes.
+  /// The note box's text size, the same in every layout.
   static const _noteFont = 16.0;
   // plies of the line after which the position is reached by several move
   // orders of the book
@@ -156,7 +149,6 @@ class _HomePageState extends State<HomePage> {
   // the book moves are hidden, the user plays them from memory.
   _Mode _mode = _Mode.view;
   bool get _buildMode => _mode == _Mode.build;
-  bool get _viewMode => _mode == _Mode.view;
   bool get _trainMode => _mode == _Mode.train || _mode == _Mode.trainStar;
 
   /// The transposition area below the board, while it is open.
@@ -175,9 +167,19 @@ class _HomePageState extends State<HomePage> {
   Future<void>? _backgroundSync; // the one going on; it doesn't lock the screen
   DateTime _lastFetch = DateTime.now(); // when all books were last synced
 
+  /// Closing the keyboard (Back) ends the writing in the note box.
+  @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final open = View.of(context).viewInsets.bottom > 0;
+    if (_keyboardOpen && !open) _noteFocus.unfocus();
+    _keyboardOpen = open;
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // the screen is saved whenever the app leaves the screen (Back, Home,
     // another app), and comes back as it was at the next start
     _lifecycle = AppLifecycleListener(
@@ -195,9 +197,9 @@ class _HomePageState extends State<HomePage> {
       },
     );
     Diagnostics.status = _diagnosticStatus;
-    // short screens: the note box opens to two lines while in use
+    // in use the note box has a frame, and two lines on short screens too
     _noteFocus.addListener(() {
-      if (mounted && _layout.oneLineNote) setState(() {});
+      if (mounted) setState(() {});
     });
     // signed in to Google Drive: the books are synced first, then opened
     _syncState = settings.googleSignedIn ? _SyncState.unsynced : null;
@@ -296,7 +298,9 @@ class _HomePageState extends State<HomePage> {
     _board.dispose();
     _noteTimer?.cancel();
     _noteController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     _noteFocus.dispose();
+    _noteScroll.dispose();
     super.dispose();
   }
 
@@ -1348,22 +1352,17 @@ class _HomePageState extends State<HomePage> {
 
   // --- notes ---------------------------------------------------------
 
-  /// What the note box shows: the training hint in train mode, the note on
-  /// the position otherwise.
-  String get _shownNoteKind => _trainMode ? 'hint' : 'text';
-
   /// Fills the note box for the board's position, after writing an edit
   /// still waiting for its timer to the position it was made in.
   Future<void> _loadNote() async {
     _flushNote();
     final request = ++_noteRequest;
     final line = _line.sublist(0, _ply);
-    final kind = _shownNoteKind;
-    if (_noteLine != null && listEquals(_noteLine, line) && _noteKind == kind && _noteReady) return;
+    if (_noteLine != null && listEquals(_noteLine, line) && _noteReady) return;
     setState(() => _noteReady = false);
     String text;
     try {
-      text = _activeBook == null ? '' : await CoreBridge.note(line, kind);
+      text = _activeBook == null ? '' : await CoreBridge.note(line);
     } catch (error) {
       text = '';
     }
@@ -1371,12 +1370,12 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _noteController.text = text;
       _noteLine = line;
-      _noteKind = kind;
       _noteReady = true;
     });
+    if (_noteScroll.hasClients) _noteScroll.jumpTo(0);
   }
 
-  /// The opening of the board's line, for view mode's box; with [next]:
+  /// The opening of the board's line, for the note box; with [next]:
   /// of the line that book move leads to (the move slid into the strip's
   /// window, as hovering a book move on the desktop).
   Future<void> _loadOpening({NormalMove? next}) async {
@@ -1415,7 +1414,7 @@ class _HomePageState extends State<HomePage> {
     final line = _noteLine;
     if (line == null || !_noteReady || _activeBook == null) return;
     // Python works through the calls in order: a later read sees this
-    CoreBridge.setNote(line, _noteController.text, _noteKind).catchError((Object error) {
+    CoreBridge.setNote(line, _noteController.text).catchError((Object error) {
       _message('Could not save the note: $error');
     });
   }
@@ -1435,223 +1434,121 @@ class _HomePageState extends State<HomePage> {
     ),
   );
 
-  /// The note box below the board, two lines high: tap in and write
-  /// (build mode: the note, train mode: the training hint); view mode shows
-  /// the note. Input that would need a third line is not taken. On short
-  /// screens ([oneLine]) it shows its first line until tapped.
+  /// The box below the board, two lines high (on short screens one line
+  /// until tapped: [oneLine]): the opening (name, ECO code in brackets) and
+  /// below it, on a new line, the position's note. More text scrolls, with a
+  /// bar at the side. A tap anywhere in it writes the note, in every mode.
   Widget _noteBox({bool oneLine = false}) {
-    final editable = !_viewMode;
-    // the text field's own style (the theme's, with this size): measured
-    // with exactly that, the limit matches the lines on screen
-    final style = Theme.of(context).textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
-    const padding = EdgeInsets.symmetric(horizontal: 12, vertical: 8);
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
+    final height = (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8; // less the margin around it
+    // the lines stay whole with larger system text: it takes from the room around them
+    final text =
+        MediaQuery.textScalerOf(context).scale(_noteFont) * 1.3 * (oneLine ? 1 : 2) +
+        3; // 3: line heights are rounded up
+    final padding = EdgeInsets.symmetric(horizontal: 12, vertical: ((height - text) / 2).clamp(0.0, 8.0));
+    final opening = _openingName;
+    // an empty note takes no line, or a long opening alone would scroll
+    final noNote = opening != null && _noteController.text.isEmpty && !_noteFocus.hasFocus;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
       child: CompositedTransformTarget(
         link: _noteLink,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final scaler = MediaQuery.textScalerOf(context);
-            bool fits(String text) {
-              // the room for text: what the field's own text renderer has
-              // (less the room it keeps for the cursor); an estimate before
-              // it is laid out
-              final editable = _findEditable(context.findRenderObject());
-              final width = editable != null && editable.hasSize
-                  ? editable.size.width - editable.cursorWidth - 1
-                  : constraints.maxWidth - padding.horizontal - 8;
-              // spaces at the end never wrap: they need room for a letter
-              final measured = text.endsWith(' ') || text.endsWith('\n') ? '${text}x' : text;
-              final painter = TextPainter(
-                text: TextSpan(text: measured, style: style),
-                textDirection: TextDirection.ltr,
-                textScaler: scaler,
-                strutStyle: StrutStyle.fromTextStyle(style),
-              )..layout(maxWidth: width);
-              final lines = painter.computeLineMetrics().length;
-              painter.dispose();
-              return lines <= _noteLines;
-            }
-
-            final field = TextField(
-              controller: _noteController,
-              focusNode: _noteFocus,
-              readOnly: !editable || !_noteReady,
-              showCursor: editable,
-              minLines: _noteLines,
-              maxLines: _noteLines,
-              keyboardType: TextInputType.multiline,
-              textCapitalization: TextCapitalization.sentences,
-              inputFormatters: [_FitFormatter(fits)],
-              onChanged: _noteEdited,
-              onTapOutside: (_) => _noteFocus.unfocus(),
-              style: style,
-              decoration: InputDecoration(
-                // no hint text: an empty box stays empty
-                filled: true,
-                fillColor: _mode.color.withValues(alpha: 0.10),
-                contentPadding: padding,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: _mode.color.withValues(alpha: 0.6)),
-                ),
+        // the whole box counts as the text field: scrolling it or a tap on
+        // the opening doesn't close the keyboard
+        child: TextFieldTapRegion(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _writeNote,
+            child: Container(
+              height: height,
+              width: double.infinity,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: _mode.color.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(12),
               ),
-            );
-            // short screens: the same field, cut below its first line until
-            // in use (one widget tree either way: a new one would lose the
-            // keyboard), covered by its text in one line, cut with "…"
-            final fill = Color.alphaBlend(
-              _mode.color.withValues(alpha: 0.10),
-              Theme.of(context).scaffoldBackgroundColor,
-            );
-            return Stack(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    height: (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8, // less the padding around it
-                    child: OverflowBox(
-                      alignment: Alignment.topCenter,
-                      maxHeight: _Layout.noteTwoLines - 8,
-                      child: field,
-                    ),
-                  ),
-                ),
-                if (oneLine)
-                  Positioned.fill(
-                    // taps go through to the field
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(12)),
-                        child: Padding(
-                          // where the field's text starts (the outline keeps 4 dp more)
-                          padding: padding.add(const EdgeInsets.symmetric(horizontal: 4)),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: ListenableBuilder(
-                              listenable: _noteController,
-                              builder: (context, _) {
-                                return Text(
-                                  _noteController.text.replaceAll('\n', ' '),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  softWrap: false,
-                                  style: style,
-                                );
-                              },
+              foregroundDecoration: _noteFocus.hasFocus
+                  ? BoxDecoration(
+                      border: Border.all(color: _mode.color.withValues(alpha: 0.6)),
+                      borderRadius: BorderRadius.circular(12),
+                    )
+                  : null,
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: padding.top),
+                child: Scrollbar(
+                  controller: _noteScroll,
+                  thumbVisibility: true, // shows that there is more to read
+                  child: SingleChildScrollView(
+                    controller: _noteScroll,
+                    padding: EdgeInsets.symmetric(horizontal: padding.left),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (opening != null)
+                          Text.rich(
+                            TextSpan(
+                              text: opening.$2,
+                              children: [
+                                TextSpan(
+                                  text: '  (${opening.$1})',
+                                  style: TextStyle(color: theme.hintColor),
+                                ),
+                              ],
                             ),
+                            style: style,
+                          ),
+                        SizedBox(
+                          key: _noteFieldKey, // the same field with and without an opening above it
+                          height: noNote ? 0 : null,
+                          child: TextField(
+                            controller: _noteController,
+                            focusNode: _noteFocus,
+                            readOnly: !_noteReady,
+                            maxLines: null, // as many as it needs: the box scrolls
+                            scrollPhysics: const NeverScrollableScrollPhysics(),
+                            scrollPadding: EdgeInsets.zero, // the line with the cursor, no more: the box is low
+                            keyboardType: TextInputType.multiline,
+                            textCapitalization: TextCapitalization.sentences,
+                            onChanged: _noteEdited,
+                            onTapOutside: (_) => _noteFocus.unfocus(),
+                            style: style,
+                            // no hint text: an empty note stays empty
+                            decoration: const InputDecoration.collapsed(hintText: null),
                           ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
-              ],
-            );
-          },
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  /// View mode's box in the note box's place, nothing to write in, as
-  /// wide as the screen: the opening (name, ECO code in brackets), wrapped
-  /// into a second line if needed -- longer still, both lines pan sideways
-  /// together -- and below it the position's note in one line that pans.
-  /// The box is two lines high, a third for the note if [room] allows; on
-  /// short screens ([oneLine]) one line: the opening, or the note if there
-  /// is no opening name yet.
-  Widget _viewBox({bool oneLine = false, double room = 0}) {
-    final theme = Theme.of(context);
-    final style = theme.textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
-    final scaler = MediaQuery.textScalerOf(context);
-    final lineHeight = scaler.scale(_noteFont) * 1.3;
-    const inset = EdgeInsets.symmetric(horizontal: 8, vertical: 8);
-    final opening = _openingName;
-    final note = _noteController.text.replaceAll('\n', ' ').trim();
-    final openingText = opening == null
-        ? null
-        : TextSpan(
-            style: style,
-            children: [
-              TextSpan(text: opening.$2),
-              TextSpan(
-                text: '  (${opening.$1})',
-                style: TextStyle(color: theme.hintColor),
-              ),
-            ],
-          );
-    Widget pannable(Widget child) => SingleChildScrollView(scrollDirection: Axis.horizontal, child: child);
-    final noteLine = note.isEmpty ? null : pannable(Text(note, style: style, maxLines: 1, softWrap: false));
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 6, 0, 2),
-      child: CompositedTransformTarget(
-        link: _noteLink,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth - inset.horizontal;
-            // the opening's lines at the box's width; more than two: as wide
-            // as two lines need, panned
-            var openingLines = 0;
-            Widget? openingBlock;
-            if (openingText != null) {
-              int linesAt(double w) {
-                final painter = TextPainter(text: openingText, textDirection: TextDirection.ltr, textScaler: scaler)
-                  ..layout(maxWidth: w);
-                final lines = painter.computeLineMetrics().length;
-                painter.dispose();
-                return lines;
-              }
+  final _noteFieldKey = GlobalKey();
 
-              openingLines = linesAt(width);
-              if (oneLine) {
-                openingLines = 1;
-                openingBlock = pannable(Text.rich(openingText, maxLines: 1, softWrap: false));
-              } else if (openingLines <= 2) {
-                openingBlock = Text.rich(openingText, maxLines: 2);
-              } else {
-                final single = TextPainter(text: openingText, textDirection: TextDirection.ltr, textScaler: scaler)
-                  ..layout();
-                var wide = (single.width / 2).ceilToDouble();
-                single.dispose();
-                while (linesAt(wide) > 2) {
-                  wide += 8;
-                }
-                openingLines = 2;
-                openingBlock = pannable(SizedBox(width: wide, child: Text.rich(openingText, maxLines: 2)));
-              }
-            }
-            // the note: in the line after the opening, if there is one free
-            final lines = oneLine ? 1 : (openingLines == 2 && room >= lineHeight ? 3 : 2);
-            final showNote = noteLine != null && (oneLine ? openingBlock == null : openingLines < lines);
-            final height =
-                (oneLine ? _Layout.noteOneLine - 8 : _Layout.noteTwoLines - 8) + (lines == 3 ? lineHeight : 0);
-            return Container(
-              height: height,
-              width: double.infinity,
-              padding: inset,
-              decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10)),
-              alignment: Alignment.topLeft,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: oneLine ? MainAxisAlignment.center : MainAxisAlignment.start,
-                children: [
-                  // no opening name yet: the note stays in the second line
-                  openingBlock ?? (oneLine || !showNote ? const SizedBox.shrink() : SizedBox(height: lineHeight)),
-                  if (showNote) noteLine,
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-    );
+  /// A tap in the box beside the note's text: writes on at its end.
+  void _writeNote() {
+    if (!_noteReady) return;
+    if (!_noteFocus.hasFocus) {
+      _noteController.selection = TextSelection.collapsed(offset: _noteController.text.length);
+    }
+    _noteFocus.requestFocus();
   }
 
   /// The first time the note box can be written in: a speech bubble above
   /// it, until "Got it".
   bool get _showNoteTip =>
-      !settings.noteTipShown && _activeBook != null && !_opening && _buildMode && _transpositions == null && !_menuOpen;
+      !settings.noteTipShown &&
+      _activeBook != null &&
+      !_opening &&
+      !_trainMode &&
+      _transpositions == null &&
+      !_menuOpen;
 
   /// While writing in the note box (and there is text): a small X on its
   /// upper right corner, mostly above it, that empties the box. Placed on
@@ -1668,7 +1565,7 @@ class _HomePageState extends State<HomePage> {
       child: ListenableBuilder(
         listenable: Listenable.merge([_noteFocus, _noteController]),
         builder: (context, _) {
-          if (_viewMode || !_noteFocus.hasFocus || _noteController.text.isEmpty) return const SizedBox.shrink();
+          if (!_noteFocus.hasFocus || _noteController.text.isEmpty) return const SizedBox.shrink();
           // a tap on it counts as a tap in the box: the keyboard stays
           return TextFieldTapRegion(
             child: Semantics(
@@ -1719,7 +1616,6 @@ class _HomePageState extends State<HomePage> {
   void _setMode(_Mode mode) {
     if (mode == _mode) return;
     Diagnostics.log('Mode ${mode.name}');
-    _flushNote(); // into the kind of text it was written as
     final wasTraining = _trainMode;
     setState(() => _mode = mode);
     _loadNote();
@@ -1832,9 +1728,18 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     await Future<void>.delayed(const Duration(milliseconds: 400));
+    await _whileWriting(run);
     if (run != _trainRun || !mounted) return;
     _append(opponent);
     _trainStep(run);
+  }
+
+  /// Training goes on to another position only when the user is not writing a
+  /// note on this one.
+  Future<void> _whileWriting(int run) async {
+    while (mounted && run == _trainRun && _noteFocus.hasFocus) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
   }
 
   /// The hint: arrows for the user's book moves; the core counts it once.
@@ -1860,6 +1765,7 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     await _showFeedback(_Feedback.complete, const Duration(milliseconds: 1600));
+    await _whileWriting(run);
     if (run != _trainRun || !mounted) return;
     await CoreBridge.trainRestart();
     if (run != _trainRun || !mounted) return;
@@ -2765,19 +2671,14 @@ class _HomePageState extends State<HomePage> {
         // no arrows while replaying
         if (_autoplay == null) BoardArrows(arrows: arrows, size: size, orientation: _orientation),
         if (_trainMode && _mark != null) _moveMark(_mark!, size),
-        // train mode: the first move of a star line found
+        // train mode: the first move of a star line found; plain lime, as on the desktop
         Positioned.fill(
           child: IgnorePointer(
             child: AnimatedOpacity(
               opacity: _starFlash ? 1 : 0,
               duration: const Duration(milliseconds: 200),
               child: Center(
-                child: Icon(
-                  Icons.star,
-                  size: size * 0.5,
-                  color: _starColor,
-                  shadows: const [Shadow(color: Color(0x99000000), blurRadius: 18, offset: Offset(0, 4))],
-                ),
+                child: Icon(Icons.star, size: size * 0.5, color: lime),
               ),
             ),
           ),
@@ -3072,9 +2973,7 @@ class _HomePageState extends State<HomePage> {
                         if (_startSync || _opening && _syncState == _SyncState.syncing)
                           _syncBox(oneLine: layout.oneLineNote)
                         else if (_activeBook != null && !_opening)
-                          _viewMode
-                              ? _viewBox(oneLine: layout.oneLineNote, room: tooLow ? 0 : constraints.maxHeight - height)
-                              : _noteBox(oneLine: layout.oneLineNote && !writing),
+                          _noteBox(oneLine: layout.oneLineNote && !writing),
                         const Spacer(),
                       ],
                       if (_transpositions != null)
@@ -3435,26 +3334,6 @@ class _SideBook extends StatelessWidget {
       ),
     );
   }
-}
-
-/// The text renderer inside a text field's render tree.
-RenderEditable? _findEditable(RenderObject? node) {
-  if (node == null) return null;
-  if (node is RenderEditable) return node;
-  RenderEditable? found;
-  node.visitChildren((child) => found ??= _findEditable(child));
-  return found;
-}
-
-/// Takes an edit only if the text still fits (the note box's two lines).
-class _FitFormatter extends TextInputFormatter {
-  _FitFormatter(this.fits);
-
-  final bool Function(String text) fits;
-
-  @override
-  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) =>
-      newValue.text.length <= oldValue.text.length || fits(newValue.text) ? newValue : oldValue;
 }
 
 /// A lime speech bubble with a tail pointing down, a text and a button.

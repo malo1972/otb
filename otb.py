@@ -3143,8 +3143,7 @@ class BookField(StatusField):
 
 class NoteEdit(QPlainTextEdit):
     """The note on the board's position, a few lines of plain text below the
-    lists: editable in build mode, read-only in view mode; in train mode the
-    position's training hint, editable.
+    lists, the same in every mode.
 
     It has the keyboard only while the user writes: from a click into it
     until a click anywhere else (or Esc). Otherwise the letters are the
@@ -3333,7 +3332,6 @@ class MainWindow(QMainWindow):
         self.note_edit = NoteEdit(list_font)
         self.note_edit.textChanged.connect(self._note_edited)
         self._note_board: chess.Board | None = None  # the position the note edit shows
-        self._note_shown: tuple[str, bool] | None = None  # (kind, editable) it shows
         self._note_loading = False  # setPlainText is not an edit
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
@@ -4275,28 +4273,17 @@ class MainWindow(QMainWindow):
 
     # --- notes ----------------------------------------------------------
 
-    def _note_kind(self) -> str:
-        """What the note box shows: the training hint in train mode, the
-        note on the position otherwise."""
-        return "hint" if self.mode in TRAIN_MODES else "text"
-
     def _show_note(self):
         """The note box follows the board: a pending edit goes to the
-        position it was written for, then the board's text is shown. Build
-        mode writes the note, view mode shows it, train mode shows and
-        writes the training hint instead (the note may give answers away)."""
-        kind = self._note_kind()
-        editable = self.mode != "VIEW"
-        if self._note_board is not None and self._note_board == self.board and \
-                self._note_shown == (kind, editable):
+        position it was written for, then the board's note is shown. The same
+        in every mode, and in every mode it can be written."""
+        if self._note_board is not None and self._note_board == self.board:
             return  # same position: keep the cursor where it is
         self._flush_note()
         self._note_board = self.board.copy(stack=False)
-        self._note_shown = (kind, editable)
         self._note_loading = True
-        self.note_edit.setPlainText(self.book.note(self.board, kind))
+        self.note_edit.setPlainText(self.book.note(self.board))
         self._note_loading = False
-        self.note_edit.setReadOnly(not editable)
 
     def _note_edited(self):
         if not self._note_loading:
@@ -4309,10 +4296,10 @@ class MainWindow(QMainWindow):
             self._save_note()
 
     def _save_note(self):
-        if self._note_board is None or self._note_shown is None or not self._note_shown[1]:
+        if self._note_board is None:
             return
         try:
-            self.book.set_note(self._note_board, self.note_edit.toPlainText(), self._note_shown[0])
+            self.book.set_note(self._note_board, self.note_edit.toPlainText())
         except OSError as error:
             QMessageBox.warning(self, "Notes", f"Could not save the note:\n{error}")
 
@@ -4574,6 +4561,11 @@ class MainWindow(QMainWindow):
         run = self._train_run
         QTimer.singleShot(ms, lambda: step() if run == self._train_run and self.training is not None else None)
 
+    def _train_on(self, ms: int, step):
+        """As _train_later, for a step to another position: it waits while the
+        user writes a note on this one."""
+        self._train_later(ms, lambda: self._train_on(300, step) if self.note_edit.hasFocus() else step())
+
     def _set_train_text(self, text: str):
         self.train_label.setText(text)
         self.btn_hint.setEnabled(self._your_turn)
@@ -4593,12 +4585,12 @@ class MainWindow(QMainWindow):
                     self._set_train_text("No book moves from here")
             else:
                 self._set_train_text("Line complete")
-                self._train_later(1600, self._restart_line)
+                self._train_on(1600, self._restart_line)
             return
         self._your_turn = session.user_to_move()
         self._set_train_text("Your move" if self._your_turn else "")
         if not self._your_turn:
-            self._train_later(400, self._opponent_move)
+            self._train_on(400, self._opponent_move)
 
     def _opponent_move(self):
         move = self.training.opponent_move()

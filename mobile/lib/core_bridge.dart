@@ -297,15 +297,11 @@ class CoreBridge {
   /// Writes the open book with its notes as one .otb file.
   static Future<void> exportPackage(String path) => _call('export_package', [path]);
 
-  /// The note ([kind] "text") or the training hint ("hint") on the
-  /// position after [line], or "".
-  static Future<String> note(List<NormalMove> line, String kind) async =>
-      (await _call('note', [_uci(line)]))[kind] as String;
+  /// The note on the position after [line], or "".
+  static Future<String> note(List<NormalMove> line) async => (await _call('note', [_uci(line)]))['text'] as String;
 
-  /// Writes the note ("text") or the training hint ("hint") on the position
-  /// after [line]; "" removes it.
-  static Future<void> setNote(List<NormalMove> line, String text, String kind) =>
-      _call('set_note', [_uci(line), text, kind]);
+  /// Writes the note on the position after [line]; "" removes it.
+  static Future<void> setNote(List<NormalMove> line, String text) => _call('set_note', [_uci(line), text]);
 
   /// Book moves of the position after [line], most weighted first.
   static Future<List<BookMove>> bookMoves(List<NormalMove> line) async {

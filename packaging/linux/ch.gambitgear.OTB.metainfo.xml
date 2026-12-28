@@ -19,7 +19,7 @@
       <li>View mode to explore your book, build mode to add every move you play</li>
       <li>Train mode to play your repertoire from memory</li>
       <li>A White and a Black book, switched with one click</li>
-      <li>Notes and training hints for any position</li>
+      <li>Notes on any position</li>
       <li>Import games from PGN files, filtered by player and color</li>
       <li>Transpositions are detected and every move order can be shown</li>
       <li>The name and ECO code of the opening you are in</li>
@@ -85,6 +85,8 @@
           your books are synced.</li>
           <li>Keys for the modes: V view, B build, T train, S Stars. F
           flips the board; its button is gone.</li>
+          <li>One note per position, shown and written in every mode. Training
+          hints you wrote are now part of the note.</li>
           <li>The engine can be switched on in every mode, also while
           training.</li>
           <li>Two OTB windows with the same book no longer overwrite each

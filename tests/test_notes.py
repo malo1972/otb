@@ -82,26 +82,33 @@ class NotesTest(NotesTestCase):
         self.assertFalse(os.path.exists(fmt.notes_path(self.path)))
         self.assertEqual(self.reopen().note(chess.Board()), "")
 
-    def test_note_and_training_hint_are_separate(self):
-        board = board_after("e4 e5")
-        self.book.set_note(board, "Open game.")
-        self.book.set_note(board, "Think of Nf3 first.", "hint")
-        book = self.reopen()
-        self.assertEqual(book.note(board), "Open game.")
-        self.assertEqual(book.note(board, "hint"), "Think of Nf3 first.")
-        book.set_note(board, "")  # the note goes, the hint stays
-        book = self.reopen()
-        self.assertEqual(book.note(board), "")
-        self.assertEqual(book.note(board, "hint"), "Think of Nf3 first.")
-        with open(fmt.notes_path(self.path), encoding="utf-8") as f:
-            stored = next(iter(json.load(f)["notes"].values()))
-        self.assertNotIn("text", stored)  # empty texts are left out
-        book.set_note(board, "", "hint")
-        self.assertFalse(os.path.exists(fmt.notes_path(self.path)))
+    def test_an_old_training_hint_becomes_part_of_the_note(self):
+        """Files up to 1.7 have two texts per position."""
+        self.book.set_note(chess.Board(), "Start")
+        path = fmt.notes_path(self.path)
 
-    def test_unknown_kind(self):
-        with self.assertRaises(ValueError):
-            self.book.set_note(chess.Board(), "x", "comment")
+        def key(line):
+            return f"{chess.polyglot.zobrist_hash(board_after(line)):016x}"
+
+        with open(path, encoding="utf-8") as f:
+            document = json.load(f)
+        document["notes"] = {
+            key("e4"): {"fen": "", "text": "King's pawn", "hint": "Centre first"},
+            key("e4 e5"): {"fen": "", "hint": "Open game"},
+            key("e4 c5"): {"fen": "", "text": "The Sicilian, of course", "hint": "Sicilian"},
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(document, f)
+        book = self.reopen()
+        self.assertEqual(book.note(board_after("e4")), "King's pawn\nCentre first")
+        self.assertEqual(book.note(board_after("e4 e5")), "Open game")
+        self.assertEqual(book.note(board_after("e4 c5")), "The Sicilian, of course")
+        book.set_note(board_after("e4"), "")  # gone for good
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)["notes"]
+        self.assertNotIn(key("e4"), stored)
+        self.assertEqual(stored[key("e4 e5")]["text"], "Open game")
+        self.assertNotIn("hint", stored[key("e4 e5")])
 
     def test_notes_path(self):
         self.assertEqual(fmt.notes_path("/x/Najdorf.bin"), "/x/Najdorf.notes.json")
@@ -156,7 +163,6 @@ class MixUpTest(NotesTestCase):
 class PackageTest(NotesTestCase):
     def test_round_trip(self):
         self.book.set_note(board_after("e4"), "King's pawn")
-        self.book.set_note(board_after("e4"), "Centre first", "hint")
         package = os.path.join(self.dir, "test.otb")
         self.book.export_package(package)
         target = os.path.join(self.dir, "unpacked.bin")
@@ -168,7 +174,6 @@ class PackageTest(NotesTestCase):
         self.assertEqual(book.color, "White")
         self.assertEqual(len(book.entries), len(self.book.entries))
         self.assertEqual(book.note(board_after("e4")), "King's pawn")
-        self.assertEqual(book.note(board_after("e4"), "hint"), "Centre first")
         self.assertIsNone(book.notes_problem)
 
     def test_without_notes_old_notes_at_the_target_go(self):
