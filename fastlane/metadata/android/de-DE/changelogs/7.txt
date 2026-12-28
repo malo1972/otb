@@ -4,3 +4,4 @@
 • Neuer Modus «Stars» fragt nur die Varianten mit Stern ab
 • «Flip Board» ist jetzt im Menü
 • Der Stopp-Knopf leuchtet beim Abspielen
+• Eine Notiz pro Stellung, in jedem Modus

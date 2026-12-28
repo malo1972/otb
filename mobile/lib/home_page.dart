@@ -1543,12 +1543,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// The first time the note box can be written in: a speech bubble above
   /// it, until "Got it".
   bool get _showNoteTip =>
-      !settings.noteTipShown &&
-      _activeBook != null &&
-      !_opening &&
-      !_trainMode &&
-      _transpositions == null &&
-      !_menuOpen;
+      !settings.noteTipShown && _activeBook != null && !_opening && _transpositions == null && !_menuOpen;
 
   /// While writing in the note box (and there is text): a small X on its
   /// upper right corner, mostly above it, that empties the box. Placed on
@@ -1618,7 +1613,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Diagnostics.log('Mode ${mode.name}');
     final wasTraining = _trainMode;
     setState(() => _mode = mode);
-    _loadNote();
     if (mode == _Mode.train || mode == _Mode.trainStar) {
       _startTraining();
       return;
