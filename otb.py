@@ -364,18 +364,50 @@ ENGINE_ICON_PNG_B64 = (
 )
 
 
-def _make_engine_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
+ENGINE_ON_ICON_PNG_B64 = (  # the same, filled: the engine is on
+    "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"
+)
+
+
+def _make_engine_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None, filled: bool = False) -> QIcon:
     """The standard automotive 'check engine' dashboard warning light
     glyph (embedded PNG artwork, recolored at paint time), rather than a
     hand-drawn approximation. Recoloring uses CompositionMode_SourceIn:
     draw the source artwork, then fill with the target color -- the fill
     only lands where the artwork's own alpha is non-zero, so its exact
     silhouette (including antialiased edges) is preserved, just tinted
-    to whatever _icon_color() says for the current light/dark theme."""
+    to whatever _icon_color() says for the current light/dark theme.
+    filled: the solid shape (engine on) instead of the outline."""
     color = color or _icon_color()
 
     src = QPixmap()
-    src.loadFromData(base64.b64decode(ENGINE_ICON_PNG_B64), "PNG")
+    src.loadFromData(base64.b64decode(ENGINE_ON_ICON_PNG_B64 if filled else ENGINE_ICON_PNG_B64), "PNG")
     src = src.scaled(
         size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
     )
@@ -2992,8 +3024,8 @@ class IconField(StatusField):
 
 
 class EngineButton(IconField):
-    """The engine in the status bar: a click switches it on or off. On, the
-    symbol is lime and glows, as in the Android app; the evaluation
+    """The engine in the status bar: a click switches it on or off. Off, the
+    symbol is an outline; on, it is filled, lime and glows, as in the Android app; the evaluation
     is a field of its own next to it (EvaluationField).
 
     unavailableClicked is emitted instead of switching while no engine is
@@ -3015,7 +3047,7 @@ class EngineButton(IconField):
 
     def _icon(self, size: int) -> QIcon:
         if self.isChecked():
-            return _glowing_icon(self.make_icon, size)
+            return _glowing_icon(lambda s, color: _make_engine_icon(s, color, filled=True), size)
         return super()._icon(size)
 
     def mousePressEvent(self, event):

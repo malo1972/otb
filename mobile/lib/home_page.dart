@@ -3205,7 +3205,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Row(
             children: [
               button(
-                Glow(on: _engineOn, child: const ImageIcon(AssetImage('assets/engine.png'))),
+                // off an outline, on the same shape filled
+                Glow(
+                  on: _engineOn,
+                  child: ImageIcon(AssetImage(_engineOn ? 'assets/engine_on.png' : 'assets/engine.png')),
+                ),
                 _engineOn ? 'Engine off' : 'Engine on',
                 _toggleEngine,
                 color: _engineOn ? lime : null,
