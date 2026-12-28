@@ -1288,7 +1288,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         title: const Text('Reset Training Progress'),
         content: Text(
           'This erases all training progress of ${settings.bookName(side)}: '
-          'the mastery of every move goes back to 0.\n\nAre you sure?',
+          'the mastery of every move goes back to 0, and the training round starts anew.\n\nAre you sure?',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('No')),
@@ -1299,6 +1299,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (sure != true) return;
     try {
       await CoreBridge.resetMastery();
+      if (_trainMode) _trainFrom(_trainStart);
       _loadBookMoves(); // the bars under the book moves
       _message('Training progress reset');
     } catch (error) {
@@ -1635,6 +1636,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _checking = false; // the user's move is being checked by the core
   List<NormalMove> _hintMoves = []; // the user's book moves, once the hint was asked
 
+  TrainRound _round = const TrainRound(); // lines trained / all lines from the start
   _Feedback? _feedback;
   int _feedbackCount = 0; // a newer feedback is not cleared by an older one's timer
   // the user's last move on the board: a green tick (right) or a red cross
@@ -1668,12 +1670,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _starFound = false;
     });
     _board.updatePosition(_game());
-    _hasStars = await CoreBridge.trainStart(
+    final started = await CoreBridge.trainStart(
       _line.sublist(0, _ply),
       _activeBook!.marker,
       starOnly: _mode == _Mode.trainStar,
     );
-    if (run == _trainRun && mounted) _trainStep(run);
+    if (run != _trainRun || !mounted) return;
+    setState(() {
+      _hasStars = started.stars;
+      _round = started.round;
+    });
+    _trainStep(run);
   }
 
   /// Train mode: tapping a move in the notation line, or a move button
@@ -1710,7 +1717,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final step = await CoreBridge.trainNext();
     if (run != _trainRun || !mounted) return;
     if (step.complete) {
-      _lineComplete(run);
+      _lineComplete(run, step);
       return;
     }
     final opponent = step.opponent;
@@ -1751,19 +1758,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  /// No more book moves: "Line complete", then a new line from the start
-  /// of the training. Without any book move there, it says so and waits.
-  Future<void> _lineComplete(int run) async {
+  /// The end of the line: "Line complete", then a new line from the start
+  /// of the training. With all lines trained, or without any book move
+  /// there, it says so and waits.
+  Future<void> _lineComplete(int run, TrainStep step) async {
+    setState(() => _round = step.round ?? _round);
     if (_ply == _trainStart) {
-      _showFeedback(_Feedback.noMoves, null);
+      _showFeedback(_round.done ? _Feedback.roundDone : _Feedback.noMoves, null);
       return;
     }
-    await _showFeedback(_Feedback.complete, const Duration(milliseconds: 1600));
+    await _showFeedback(
+      !step.clean
+          ? _Feedback.again
+          : step.joined
+          ? _Feedback.joined
+          : _Feedback.complete,
+      const Duration(milliseconds: 1600),
+    );
     await _whileWriting(run);
     if (run != _trainRun || !mounted) return;
-    await CoreBridge.trainRestart();
+    final round = await CoreBridge.trainRestart();
     if (run != _trainRun || !mounted) return;
     setState(() {
+      _round = round;
       _cutLine(_trainStart);
       _starFound = false;
     });
@@ -1771,8 +1788,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _trainStep(run);
   }
 
+  /// All lines are trained: the same lines again.
+  Future<void> _newRound() async {
+    final run = ++_trainRun;
+    final round = await CoreBridge.trainNewRound();
+    if (run != _trainRun || !mounted) return;
+    setState(() {
+      _round = round;
+      _feedback = null;
+    });
+    _trainStep(run);
+  }
+
   /// A move of the user in train mode, checked by the core: right (it is
-  /// played, then the other side answers) or wrong (the piece goes back).
+  /// played, then the other side answers) or wrong (the piece goes back). It
+  /// also goes back after a right move whose lines are all trained: the other
+  /// book move is asked.
   Future<void> _trainMove(NormalMove move) async {
     final pos = _position;
     final run = _trainRun;
@@ -1781,9 +1812,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     _checking = true;
-    final (:right, :star) = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
+    final (:right, :star, :other) = await CoreBridge.trainAnswer(move).whenComplete(() => _checking = false);
     if (run != _trainRun || !mounted) return;
-    if (!right) {
+    if (!right || other) {
       // the wrong move stays on the board for a moment, with a red cross;
       // then the piece goes back (the board takes no moves meanwhile)
       final wrong = pos.play(pos.normalizeMove(move));
@@ -1797,8 +1828,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           validMoves: makeLegalMoves(wrong),
         ),
       );
-      final count = _showMark(move.to, right: false);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+      final count = _showMark(move.to, right: other);
+      if (other) {
+        setState(() {
+          _hintMoves = [];
+          _hint = false;
+        });
+        _showFeedback(_Feedback.otherMove, const Duration(milliseconds: 2500));
+      }
+      await Future<void>.delayed(Duration(milliseconds: other ? 1000 : 600));
       _checking = false;
       if (run != _trainRun || !mounted) return;
       if (count == _markCount) setState(() => _mark = null);
@@ -1809,6 +1847,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _yourTurn = false;
       _hintMoves = [];
       _hint = false;
+      _feedback = null;
     });
     _append(move);
     if (star) _foundStar();
@@ -1847,11 +1886,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted && count == _feedbackCount) setState(() => _feedback = null);
   }
 
-  /// Below the board in train mode: whose turn it is, or the feedback.
+  /// Below the board in train mode: whose turn it is, or the feedback; at
+  /// the right the round (3/17), and a thin bar with it below.
   Widget _trainPanel(double height, double fontSize) {
     final dim = Theme.of(context).hintColor;
     final (IconData? icon, Color color, String text) = switch (_feedback) {
       _Feedback.complete => (Icons.check_circle, _rightColor, 'Line complete'),
+      _Feedback.joined => (Icons.check_circle, _rightColor, 'Complete: other lines go on here'),
+      _Feedback.again => (Icons.replay, dim, 'This line comes again'),
+      _Feedback.otherMove => (Icons.check_circle, _rightColor, 'Now your other move'),
+      _Feedback.roundDone => (Icons.check_circle, _rightColor, 'All lines trained'),
       _Feedback.noMoves => (
         null,
         dim,
@@ -1863,19 +1907,69 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       null => (null, dim, _yourTurn ? 'Your move' : ''),
     };
+    final counted = _round.lines > 0;
+    final size = fontSize * 0.8;
+    final message = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) Icon(icon, color: color, size: height * 0.5),
+        if (icon != null) const SizedBox(width: 8),
+        Text(
+          text,
+          style: TextStyle(fontSize: size, color: color, fontWeight: FontWeight.bold),
+        ),
+      ],
+    );
     return SizedBox(
       height: height,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          if (icon != null) Icon(icon, color: color, size: height * 0.7),
-          if (icon != null && text.isNotEmpty) const SizedBox(width: 12),
-          if (text.isNotEmpty)
-            Text(
-              text,
-              style: TextStyle(fontSize: fontSize * 0.8, color: color, fontWeight: FontWeight.bold),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: counted ? Alignment.centerLeft : Alignment.center,
+                      child: message,
+                    ),
+                  ),
+                  if (_feedback == _Feedback.roundDone)
+                    TextButton(
+                      onPressed: _newRound,
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size(48, height - 6),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: Text('New Round', style: TextStyle(fontSize: size * 0.9)),
+                    ),
+                  if (counted)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Text(
+                        '${_round.trained}/${_round.lines}',
+                        semanticsLabel: '${_round.trained} of ${_round.lines} lines trained',
+                        style: TextStyle(fontSize: size, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                ],
+              ),
             ),
-        ],
+            if (counted)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: _round.trained / _round.lines,
+                  minHeight: 4,
+                  color: _rightColor,
+                  backgroundColor: dim.withValues(alpha: 0.3),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -2950,6 +3044,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         // train mode: no moves ahead, they would give the answer away
                         sans: _trainMode ? _sans.sublist(0, _ply) : _sans,
                         ply: _ply,
+                        startPly: _trainMode ? _trainStart : null,
                         // train mode: a tapped move is where the training starts anew
                         onTap: (ply) => _trainMode ? _trainFrom(ply) : _goTo(ply),
                         // the position on the board is a transposition: tapping the mark
@@ -3203,7 +3298,7 @@ enum _SyncState {
 }
 
 /// What train mode shows below the board for a moment.
-enum _Feedback { complete, noMoves }
+enum _Feedback { complete, joined, again, otherMove, roundDone, noMoves }
 
 /// The sizes of the rows around the board. The board is always as wide as
 /// the screen and the buttons keep their size; the rows between them come

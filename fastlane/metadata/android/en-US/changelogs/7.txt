@@ -5,3 +5,4 @@
 • Flip Board is now in the menu
 • The stop button glows while a line is replayed
 • One note per position, shown and written in every mode
+• Training rounds: every line once, e.g. 3/17

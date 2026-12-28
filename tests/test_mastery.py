@@ -126,32 +126,6 @@ class TrainingTest(WhiteBookTestCase):
         self.assertEqual(reopened.color, "White")
         self.assertEqual(self.book.reset_mastery(), 0)
 
-    def test_training_move_prefers_lines_still_to_learn(self):
-        # After 1.e4 the user's moves after ...e5 are mastered, after ...c5 not
-        for _ in range(10):
-            board = board_after("e4 e5")
-            self.book.record_training(board, board.parse_san("Nf3"), "right", DAY)
-        board = board_after("e4")
-        rng = random.Random(1)
-        picks = [board.san(self.book.training_move(board, chess.WHITE, DAY, rng)) for _ in range(400)]
-        self.assertGreater(picks.count("c5"), 300)
-        self.assertGreater(picks.count("e5"), 0)  # mastered lines still come up now and then
-
-    def test_training_move_follows_weight_when_all_is_equal(self):
-        board = chess.Board()
-        self.book.add_move(board, board.parse_san("e4"))  # e4 now weight 3, d4 weight 1
-        board = board_after("e4")
-        rng = random.Random(2)
-        # Black to move after 1.e4: equal need, e5 and c5 have the same weight
-        picks = [board.san(self.book.training_move(board, chess.WHITE, DAY, rng)) for _ in range(400)]
-        self.assertTrue(150 < picks.count("e5") < 250)
-
-    def test_training_move_at_the_end_of_the_book(self):
-        board = board_after("e4 e5 Nf3")
-        self.assertIsNone(self.book.training_move(board, chess.WHITE, DAY))
-
-
-
 class TrainingSessionTest(WhiteBookTestCase):
     """The same White book; the user plays White."""
 

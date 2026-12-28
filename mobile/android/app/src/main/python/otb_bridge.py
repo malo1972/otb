@@ -18,6 +18,7 @@ from otb_core import (
     MAX_WEIGHT,
     Book,
     OpeningNames,
+    TrainedLines,
     TrainingSession,
     load_book,
     mastery_day,
@@ -65,6 +66,7 @@ def install_book(picked: str, path: str) -> str:
             os.unlink(notes_path(path))
         except FileNotFoundError:
             pass
+    _trained_lines(path).clear()
     return "{}"
 
 
@@ -121,27 +123,42 @@ def book_moves(line: str) -> str:
 _session: TrainingSession | None = None
 
 
+def _trained_lines(path: str) -> TrainedLines:
+    """The training round of the book at `path`: a file next to it, in the
+    app's own folder."""
+    return TrainedLines(path + ".round")
+
+
+def _round() -> dict:
+    """The training round: lines trained of all lines from the start."""
+    return {"trained": _session.trained, "lines": _session.lines, "done": _session.round_done}
+
+
 def reset_mastery() -> str:
-    """Erases all training progress of the open book: {"moves": 2}."""
+    """Erases all training progress of the open book, its training round
+    too: {"moves": 2}."""
+    _trained_lines(_book.path).clear()
     return json.dumps({"moves": _book.reset_mastery()})
 
 
 def train_start(line: str, user_color: str, star_only: bool = False) -> str:
     """Starts training in the position after `line`; the user plays
     user_color ("White" or "Black"); star_only: Stars mode, star lines
-    only. {"stars": the book has star lines}."""
+    only. {"stars": the book has star lines} and the round (see _round)."""
     global _session
     color = chess.WHITE if user_color == "White" else chess.BLACK
-    _session = TrainingSession(_book, color, _board(line), star_only=bool(star_only))
-    return json.dumps({"stars": _book.has_stars()})
+    _session = TrainingSession(_book, color, _board(line), star_only=bool(star_only),
+                               trained_lines=_trained_lines(_book.path))
+    return json.dumps({"stars": _book.has_stars(), **_round()})
 
 
 def train_next() -> str:
-    """The next step of the line: {"complete": true} (no book move left),
+    """The next step of the line: {"complete": true} with the round, "clean"
+    (no mistake, no hint) and "joined" (other lines go on from here),
     {"user": true} (the user's turn) or {"opponent": "e7e5"} (the other
     side's move, already played in the session)."""
     if _session.is_complete():
-        return json.dumps({"complete": True})
+        return json.dumps({"complete": True, "clean": _session.clean, "joined": _session.joined, **_round()})
     if _session.user_to_move():
         return json.dumps({"user": True})
     return json.dumps({"opponent": _session.opponent_move().uci()})
@@ -149,9 +166,11 @@ def train_next() -> str:
 
 def train_answer(uci: str) -> str:
     """The user's move: {"right": true/false, "star": it is the first
-    right move onto a star line of this training line (the reward)}."""
+    right move onto a star line of this training line (the reward), "other":
+    right, but its lines are all trained: the board stays, the user's other
+    book move is asked}."""
     right = _session.answer(_session.board.parse_uci(uci))
-    return json.dumps({"right": right, "star": right and _session.found_star})
+    return json.dumps({"right": right, "star": right and _session.found_star, "other": _session.other_move and right})
 
 
 def train_hint() -> str:
@@ -160,9 +179,15 @@ def train_hint() -> str:
 
 
 def train_restart() -> str:
-    """Back to where the training started, for the next line."""
+    """Back to where the training started, for the next line: the round."""
     _session.restart()
-    return "{}"
+    return json.dumps(_round())
+
+
+def train_new_round() -> str:
+    """All lines are trained: the same lines again. The round."""
+    _session.new_round()
+    return json.dumps(_round())
 
 
 # --- build mode: every change is written to the book file at once ----------
@@ -264,6 +289,7 @@ def new_book(path: str, color: str) -> str:
     """Writes an empty book with the color marker ("White" or "Black"),
     replacing any file at path; open_book then opens it."""
     Book.create(path, color)
+    _trained_lines(path).clear()
     return "{}"
 
 
@@ -439,7 +465,9 @@ def open_drive_book(token: str, kind: str, state_dir: str, path: str, name: str,
 
     def work(drive):
         try:
-            return {"status": "ok", "text": fetch(drive, SyncState(state_dir), path, name, bool(replace)).describe()}
+            text = fetch(drive, SyncState(state_dir), path, name, bool(replace)).describe()
+            _trained_lines(path).clear()  # of the book that was here
+            return {"status": "ok", "text": text}
         except Occupied:
             return {"status": "occupied"}
 

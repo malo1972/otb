@@ -74,8 +74,7 @@
           devices; the one you pick is copied here with its notes and stays in
           sync. OTB offers the list when you sign in on a computer without
           books.</li>
-          <li>Train Star is now called Stars. It asks your starred lines in
-          turn, so all of them come up equally often.</li>
+          <li>Train Star is now called Stars.</li>
           <li>Build mode also saves the moves leading to the one you play, if
           they are not in the book yet.</li>
           <li>Changes are synced by themselves: shortly after you made them and
@@ -85,6 +84,9 @@
           your books are synced.</li>
           <li>Keys for the modes: V view, B build, T train, S Stars. F
           flips the board; its button is gone.</li>
+          <li>Training rounds: Train and Stars ask every line from the
+          position on the board once and show how many are done, e.g. 3/17.
+          Lines with a mistake or a hint come again.</li>
           <li>One note per position, shown and written in every mode. Training
           hints you wrote are now part of the note.</li>
           <li>The engine can be switched on in every mode, also while

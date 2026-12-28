@@ -331,12 +331,16 @@ class CoreBridge {
 
   /// Starts training in the position after [line]; the user plays
   /// [userColor] ("White" or "Black").
-  /// [starOnly]: Stars mode. True when the book has star lines.
-  static Future<bool> trainStart(List<NormalMove> line, String userColor, {bool starOnly = false}) async {
+  /// [starOnly]: Stars mode. stars: the book has star lines.
+  static Future<({bool stars, TrainRound round})> trainStart(
+    List<NormalMove> line,
+    String userColor, {
+    bool starOnly = false,
+  }) async {
     final json = jsonDecode(
       await _invoke('train_start', [line.map((m) => m.uci).join(' '), userColor, starOnly]) ?? '{}',
     );
-    return json['stars'] == true;
+    return (stars: json['stars'] == true, round: TrainRound.fromJson(json));
   }
 
   /// The star of the last move of [line].
@@ -351,16 +355,23 @@ class CoreBridge {
   /// the session), the user's turn, or the end of the line.
   static Future<TrainStep> trainNext() async {
     final json = jsonDecode(await _invoke('train_next') ?? '{}');
-    if (json['complete'] == true) return const TrainStep.complete();
+    if (json['complete'] == true) {
+      return TrainStep.complete(
+        round: TrainRound.fromJson(json),
+        clean: json['clean'] == true,
+        joined: json['joined'] == true,
+      );
+    }
     final opponent = json['opponent'] as String?;
     return opponent != null ? TrainStep.opponent(NormalMove.fromUci(opponent)) : const TrainStep.user();
   }
 
   /// The user's move: right (a book move) or wrong; star: the first right
-  /// move onto a star line of the training line.
-  static Future<({bool right, bool star})> trainAnswer(NormalMove move) async {
+  /// move onto a star line of the training line; other: right, but all lines
+  /// after it are trained, the user's other book move is asked.
+  static Future<({bool right, bool star, bool other})> trainAnswer(NormalMove move) async {
     final json = jsonDecode(await _invoke('train_answer', [move.uci]) ?? '{}');
-    return (right: json['right'] == true, star: json['star'] == true);
+    return (right: json['right'] == true, star: json['star'] == true, other: json['other'] == true);
   }
 
   /// The user's book moves for the hint (costs mastery once per move).
@@ -370,9 +381,12 @@ class CoreBridge {
   }
 
   /// Back to where the training started, for the next line.
-  static Future<void> trainRestart() async {
-    await _invoke('train_restart');
-  }
+  static Future<TrainRound> trainRestart() async =>
+      TrainRound.fromJson(jsonDecode(await _invoke('train_restart') ?? '{}'));
+
+  /// All lines are trained: the same lines again.
+  static Future<TrainRound> trainNewRound() async =>
+      TrainRound.fromJson(jsonDecode(await _invoke('train_new_round') ?? '{}'));
 
   /// The opening [line] is in, the most specific name along it: (ECO code,
   /// name), or null before the first named position.
@@ -441,14 +455,36 @@ class CoreBridge {
   };
 }
 
+/// The training round: the lines trained of all lines from where the
+/// training started.
+class TrainRound {
+  const TrainRound({this.trained = 0, this.lines = 0, this.done = false});
+  TrainRound.fromJson(Map<String, dynamic> json)
+    : trained = json['trained'] as int? ?? 0,
+      lines = json['lines'] as int? ?? 0,
+      done = json['done'] == true;
+
+  final int trained;
+  final int lines;
+  final bool done;
+}
+
 /// A step of a training line (CoreBridge.trainNext).
 class TrainStep {
-  const TrainStep.complete() : complete = true, opponent = null;
-  const TrainStep.user() : complete = false, opponent = null;
-  const TrainStep.opponent(NormalMove this.opponent) : complete = false;
+  const TrainStep.complete({required this.round, required this.clean, required this.joined})
+    : complete = true,
+      opponent = null;
+  const TrainStep.user() : complete = false, opponent = null, round = null, clean = true, joined = false;
+  const TrainStep.opponent(NormalMove this.opponent) : complete = false, round = null, clean = true, joined = false;
 
-  /// No book move left: the line is done.
+  /// The line is done, or there is none to train (see [round]).
   final bool complete;
+
+  /// At the end: the round with this line, whether it went without a mistake
+  /// or a hint, and whether other lines go on from here.
+  final TrainRound? round;
+  final bool clean;
+  final bool joined;
 
   /// The other side's move; null on the user's turn or at the end.
   final NormalMove? opponent;

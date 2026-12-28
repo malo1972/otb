@@ -5,3 +5,4 @@
 • «Flip Board» ist jetzt im Menü
 • Der Stopp-Knopf leuchtet beim Abspielen
 • Eine Notiz pro Stellung, in jedem Modus
+• Trainingsrunden

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -63,6 +64,7 @@ from otb_core import (  # noqa: E402
     OpeningNames,
     Book,
     BookEntry,
+    TrainedLines,
     TrainingSession,
     decode_move,
     parse_book,
@@ -402,6 +404,7 @@ ICON_PATHS = {
     "cloud_upload": "M19.36,10.03 C18.66,6.61 15.66,3.98 12.00,3.98 C9.09,3.98 6.61,5.62 5.34,8.06 C2.34,8.34 0.00,10.92 0.00,14.02 C0.00,17.30 2.67,20.02 6.00,20.02 L18.98,20.02 C21.75,20.02 24.00,17.77 24.00,15.00 C24.00,12.38 21.94,10.22 19.36,10.03 M14.02,12.98 L14.02,17.02 L9.98,17.02 L9.98,12.98 L6.98,12.98 L12.00,8.02 L17.02,12.98 L14.02,12.98",
     "cloud_off": "M19.36,10.03 C18.66,6.61 15.66,3.98 12.00,3.98 C10.50,3.98 9.14,4.45 7.97,5.16 L9.47,6.61 C10.22,6.23 11.06,6.00 12.00,6.00 C15.05,6.00 17.48,8.44 17.48,11.48 L17.48,12.00 L18.98,12.00 C20.67,12.00 21.98,13.36 21.98,15.00 C21.98,16.12 21.38,17.11 20.44,17.62 L21.89,19.08 C23.16,18.14 24.00,16.69 24.00,15.00 C24.00,12.38 21.94,10.22 19.36,10.03 M3.00,5.25 L5.77,8.02 C2.58,8.16 0.00,10.78 0.00,14.02 C0.00,17.30 2.67,20.02 6.00,20.02 L17.72,20.02 L19.73,21.98 L21.00,20.72 L4.27,3.98 L3.00,5.25 M7.73,9.98 L15.75,18.00 L6.00,18.00 C3.80,18.00 2.02,16.22 2.02,14.02 C2.02,11.81 3.80,9.98 6.00,9.98 L7.73,9.98",
     "cloud_problem": "M19.36,10.03 C18.66,6.61 15.66,3.98 12.00,3.98 C9.09,3.98 6.61,5.62 5.34,8.06 C2.34,8.34 0.00,10.92 0.00,14.02 C0.00,17.30 2.67,20.02 6.00,20.02 L18.98,20.02 C21.75,20.02 24.00,17.77 24.00,15.00 C24.00,12.38 21.94,10.22 19.36,10.03 M11.05,9.30 C11.05,8.80 11.45,8.40 11.95,8.40 L12.05,8.40 C12.55,8.40 12.95,8.80 12.95,9.30 L12.95,12.90 C12.95,13.40 12.55,13.80 12.05,13.80 L11.95,13.80 C11.45,13.80 11.05,13.40 11.05,12.90 L11.05,9.30 M13.15,16.10 C13.15,16.74 12.64,17.25 12.00,17.25 C11.36,17.25 10.85,16.74 10.85,16.10 C10.85,15.46 11.36,14.95 12.00,14.95 C12.64,14.95 13.15,15.46 13.15,16.10",
+    "flag": "M14.40,6.00 L14.00,4.00 L5.00,4.00 L5.00,21.00 L7.00,21.00 L7.00,14.00 L12.60,14.00 L13.00,16.00 L20.00,16.00 L20.00,6.00 L14.40,6.00",
     "check": "M9.00,16.17 L4.83,12.00 L3.42,13.41 L9.00,18.98 L21.00,6.98 L19.59,5.58 L9.00,16.17",
     "cross": "M18.98,6.42 L17.58,5.02 L12.00,10.59 L6.42,5.02 L5.02,6.42 L10.59,12.00 L5.02,17.58 L6.42,18.98 L12.00,13.41 L17.58,18.98 L18.98,17.58 L13.41,12.00 L18.98,6.42",
     "hint": "M11.06,12.84 C11.86,11.44 13.31,10.64 14.20,9.42 C15.09,8.11 14.58,5.72 12.00,5.72 C10.31,5.72 9.47,6.98 9.14,8.06 L6.56,6.94 C7.27,4.83 9.19,3.00 12.00,3.00 C14.34,3.00 15.94,4.08 16.78,5.39 C17.48,6.56 17.86,8.72 16.78,10.31 C15.61,12.09 14.44,12.61 13.83,13.78 C13.59,14.20 13.50,14.53 13.50,15.98 L10.59,15.98 C10.59,15.23 10.45,13.97 11.06,12.84 M14.02,20.02 C14.02,21.09 13.08,21.98 12.00,21.98 C10.92,21.98 9.98,21.09 9.98,20.02 C9.98,18.89 10.92,18.00 12.00,18.00 C13.08,18.00 14.02,18.89 14.02,20.02",
@@ -2486,6 +2489,15 @@ class LineMoveDelegate(QStyledItemDelegate):
             x = opt.rect.left() + indent + metrics.horizontalAdvance(text) + metrics.horizontalAdvance(" ")
             x = min(x, opt.rect.right() - size - 3)  # a long move in a narrow column: stay in the cell
             _draw_transposition_mark(painter, x, opt.rect.center().y() + 0.5, size)
+        if index.data(LineTable.START_ROLE):  # at the right edge, clear of the transposition mark
+            size = opt.fontMetrics.height() * 0.7
+            selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+            color = opt.palette.color(QPalette.ColorRole.HighlightedText) if selected else ROUND_COLOR
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            _paint_icon(painter, "flag", QRectF(opt.rect.right() - size - 3, opt.rect.center().y() + 0.5 - size / 2,
+                                                size, size), color)
+            painter.restore()
         painter.save()
         painter.setPen(_separator_color(opt.widget, option))
         painter.drawLine(option.rect.bottomLeft(), option.rect.bottomRight())
@@ -2536,11 +2548,13 @@ class LineTable(QTableWidget):
     numbers as row headers). The move leading to the current position is
     selected, moves after it are greyed out; clicking a move emits the ply
     to jump to. A move whose position is a transposition (reached by more
-    than one move order of the book) gets the transposition mark."""
+    than one move order of the book) gets the transposition mark, the move
+    the training starts after a green flag."""
 
     plyClicked = pyqtSignal(int)
     AHEAD_COLOR = QColor("#888888")
     TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
+    START_ROLE = Qt.ItemDataRole.UserRole + 2
 
     def __init__(self):
         super().__init__(0, 2)
@@ -2563,9 +2577,10 @@ class LineTable(QTableWidget):
         # which also restyles (and shrinks) the row-number header.
         self.setShowGrid(False)
 
-    def set_line(self, sans: list[str], current_ply: int, transposition_plies: set[int] = frozenset()):
+    def set_line(self, sans: list[str], current_ply: int, transposition_plies: set[int] = frozenset(),
+                 start_ply: int | None = None):
         """transposition_plies: the plies (1 = after the first move) whose
-        position is a transposition."""
+        position is a transposition; start_ply: where the training started."""
         self.blockSignals(True)
         self.hovered_cell = None  # rows are rebuilt; the next mouse move re-detects it
         self.clearSelection()
@@ -2578,6 +2593,9 @@ class LineTable(QTableWidget):
             if i + 1 in transposition_plies:
                 item.setData(self.TRANSPOSITION_ROLE, True)
                 item.setToolTip("Transposition: right-click to see every move order")
+            if i + 1 == start_ply:
+                item.setData(self.START_ROLE, True)
+                item.setToolTip("\n".join(filter(None, (item.toolTip(), "The training starts after this move"))))
             self.setItem(i // 2, i % 2, item)
         self.setVerticalHeaderLabels([str(n) for n in range(1, self.rowCount() + 1)])
         if current_ply > 0:
@@ -2804,6 +2822,49 @@ def _glowing_icon(make_icon, size: int) -> QIcon:
         sharp = sharp.scaled(size * ratio, size * ratio, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
     return QIcon(_framed(sharp, size // 4 * ratio, ratio, glow=True))
+
+
+ROUND_COLOR = QColor("#22ad38")  # the training round's bar and flag: the green of a right move
+
+
+class RoundProgress(QWidget):
+    """The training round: "3/17", lines trained of all lines from where the
+    training started, and a thin bar below it."""
+
+    BAR = 4
+
+    def __init__(self, font: QFont, parent=None):
+        super().__init__(parent)
+        self.setFont(font)
+        self.setFixedHeight(self.fontMetrics().height() + 6 + self.BAR)
+        self.setToolTip("Lines trained in this round / all lines from here")
+        self.trained = self.lines = 0
+
+    def show_round(self, trained: int, lines: int):
+        self.trained, self.lines = trained, lines
+        self.update()
+
+    def text(self) -> str:
+        return f"{self.trained}/{self.lines}" if self.lines else ""
+
+    def paintEvent(self, event):
+        if not self.lines:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.drawText(QRectF(0, 0, self.width(), self.fontMetrics().height()),
+                         Qt.AlignmentFlag.AlignCenter, self.text())
+        width = min(self.width() - 24, 200)
+        bar = QRectF((self.width() - width) / 2, self.height() - self.BAR, width, self.BAR)
+        painter.setPen(Qt.PenStyle.NoPen)
+        rest = QColor(self.palette().color(QPalette.ColorRole.WindowText))
+        rest.setAlpha(60)
+        for color, part in ((rest, 1.0), (ROUND_COLOR, self.trained / self.lines)):
+            if part:
+                painter.setBrush(color)
+                painter.drawRoundedRect(QRectF(bar.left(), bar.top(), max(bar.width() * part, self.BAR), self.BAR),
+                                        self.BAR / 2, self.BAR / 2)
+        painter.end()
 
 
 HINT_GLYPH_STEP = 0.55  # the Hint button's three question marks, this far apart (of their height)
@@ -3296,6 +3357,7 @@ class MainWindow(QMainWindow):
         train_font = QFont(list_font)
         train_font.setBold(True)
         self.train_label.setFont(train_font)
+        self.train_label.setMinimumHeight(2 * self.train_label.fontMetrics().lineSpacing())  # two lines don't move the button
         self.btn_hint = FlatButton()
         self.btn_hint.setStyleSheet(NAV_BUTTON_STYLE)
         self.btn_hint.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -3303,11 +3365,21 @@ class MainWindow(QMainWindow):
         self.btn_hint.setToolTip("Hint: show your book moves (H)")
         self.btn_hint.clicked.connect(self._toggle_hint)
         self._show_hint_lit(False)
+        self.btn_new_round = FlatButton("New Round")
+        self.btn_new_round.setStyleSheet(NAV_BUTTON_STYLE)
+        self.btn_new_round.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_new_round.setToolTip("Train every line from here again")
+        self.btn_new_round.clicked.connect(self._new_round)
+        self.btn_new_round.hide()
+        self.round_progress = RoundProgress(train_font)
         train_panel = QVBoxLayout()
         train_panel.addStretch()
+        train_panel.addWidget(self.round_progress)
+        train_panel.addSpacing(8)
         train_panel.addWidget(self.train_label)
         train_panel.addSpacing(8)
         train_panel.addWidget(self.btn_hint)
+        train_panel.addWidget(self.btn_new_round)
         train_panel.addStretch()
         train_widget = QWidget()
         train_widget.setLayout(train_panel)
@@ -3642,7 +3714,9 @@ class MainWindow(QMainWindow):
             "<p><b style='color:#b83232'>Build</b> (red board): every move you play is "
             "saved to the book immediately.</p>"
             "<p><b style='color:#3f7f1e'>Train</b> (green board): play your book moves "
-            "from memory; OTB plays the other side. <i>Hint</i> (H) shows your book moves.</p>"
+            "from memory; OTB plays the other side. <i>Hint</i> (H) shows your book moves. "
+            "It starts from the position on the board and asks every line from there once; 3/17 means "
+            "3 of 17 lines are trained. A line with a mistake or a hint comes again.</p>"
             "<p>Two books, one for White and one for Black (<i>File > Load White / Black "
             "Book</i>): click the book at the bottom right to switch.</p>"
             "<p>Play moves on the board, or click a move in the list.</p>"
@@ -3914,6 +3988,7 @@ class MainWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return False
             self._on_drive(label, lambda drive: open_book(drive, state, path, book.name, replace=True))
+            self._trained_lines(path).clear()
         self._activate_book(side, path)
         return True
 
@@ -4246,6 +4321,7 @@ class MainWindow(QMainWindow):
             self._flush_note()
         try:
             unpack_package(package, target)
+            self._trained_lines(target).clear()
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, title, f"Could not unpack {os.path.basename(package)}:\n{error}")
             return None
@@ -4314,7 +4390,7 @@ class MainWindow(QMainWindow):
             self,
             "Reset Training Progress",
             f"Forget what train mode learned about {os.path.basename(self.book.path)}?\n"
-            "Every move goes back to not known yet.",
+            "Every move goes back to not known yet, and the training round starts anew.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -4322,10 +4398,13 @@ class MainWindow(QMainWindow):
             return
         try:
             self.book.reset_mastery()
+            self._trained_lines(self.book.path).clear()
         except OSError as error:
             QMessageBox.warning(self, "Reset Training Progress", f"Could not write {self.book.path}:\n{error}")
             return
         self.refresh()
+        if self.training is not None:
+            self.goto_ply(self._train_start)
 
     def _book_color_dialog(self):
         """Asks which side the book is a repertoire for and stores the answer
@@ -4379,6 +4458,7 @@ class MainWindow(QMainWindow):
         self._note_board = None
         try:
             Book.create(path, color)
+            self._trained_lines(path).clear()
         except OSError as error:
             QMessageBox.warning(self, "New Book", f"Could not create {path}:\n{error}")
             return False
@@ -4541,8 +4621,24 @@ class MainWindow(QMainWindow):
         self._show_hint_lit(False)
         self.board_widget.set_mark(None)
         user = chess.WHITE if self.book_side == "White" else chess.BLACK
-        self.training = TrainingSession(self.book, user, self.board, star_only=self.mode == "STAR")
+        self.training = TrainingSession(self.book, user, self.board, star_only=self.mode == "STAR",
+                                        trained_lines=self._trained_lines(self.book.path))
         self.refresh()  # board colors, status bar, score sheet without the moves ahead
+        self._train_step()
+
+    @staticmethod
+    def _trained_lines(book_path: str) -> TrainedLines:
+        """The training round of the book at that path, kept on this computer."""
+        name = hashlib.sha256(os.path.abspath(book_path).encode()).hexdigest()[:16]
+        return TrainedLines(os.path.join(
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation),
+            "rounds", f"{name}.json"))
+
+    def _new_round(self):
+        """All lines are trained: the same lines again."""
+        if self.training is None:
+            return
+        self.training.new_round()
         self._train_step()
 
     def _stop_training(self):
@@ -4569,6 +4665,11 @@ class MainWindow(QMainWindow):
     def _set_train_text(self, text: str):
         self.train_label.setText(text)
         self.btn_hint.setEnabled(self._your_turn)
+        session = self.training
+        self.round_progress.show_round(session.trained, session.lines)
+        done = session.round_done and self.ply == self._train_start
+        self.btn_new_round.setVisible(done)
+        self.btn_hint.setVisible(not done)
 
     def _train_step(self):
         """The next step of the line, as the core decides: the user's turn,
@@ -4577,14 +4678,19 @@ class MainWindow(QMainWindow):
         if session.is_complete():
             self._your_turn = False
             if self.ply == self._train_start:
-                if session.star_only and not self.book.has_stars():
+                if session.round_done:
+                    self._set_train_text("The line is trained" if session.lines == 1
+                                         else f"All {session.lines} lines trained")
+                elif session.star_only and not self.book.has_stars():
                     self._set_train_text("No star lines yet: right-click a book move and choose ★-move")
                 elif session.star_only:
                     self._set_train_text("No star lines from here")
                 else:
                     self._set_train_text("No book moves from here")
             else:
-                self._set_train_text("Line complete")
+                self._set_train_text("Line complete" + (
+                    "\nIt comes again" if not session.clean
+                    else "\nOthers go on here" if session.joined else ""))
                 self._train_on(1600, self._restart_line)
             return
         self._your_turn = session.user_to_move()
@@ -4610,7 +4716,8 @@ class MainWindow(QMainWindow):
     def _train_move(self, move: chess.Move):
         """A move of the user, checked by the core: right (it is played, a
         green tick, then the other side answers) or wrong (it is shown with
-        a red cross, then taken back)."""
+        a red cross, then taken back). A right move whose lines are all
+        trained is taken back too: the other book move is asked."""
         if not self._your_turn or self._train_busy:
             self.board_widget.redraw()  # not the user's turn: the piece goes back
             return
@@ -4619,7 +4726,8 @@ class MainWindow(QMainWindow):
         self.board_widget.set_hint_arrows([])
         self._show_hint_lit(False)
         self._train_busy = True
-        if right:
+        other = right and self.training.other_move
+        if right and not other:
             self._your_turn = False
             self._set_train_text("")
             self._append_move(move)
@@ -4638,7 +4746,9 @@ class MainWindow(QMainWindow):
         self.board.push(move)
         self.board_widget.animate_to_position()
         self.board_widget.redraw()
-        self.board_widget.set_mark((move.to_square, False))
+        self.board_widget.set_mark((move.to_square, other))
+        if other:  # right, but every line after it is trained: it is taken back too
+            self._set_train_text("Right! Now your other move")
 
         def back():
             self.board_widget.set_mark(None)
@@ -4646,7 +4756,7 @@ class MainWindow(QMainWindow):
             self.refresh()
             self._train_busy = False
 
-        self._train_later(600, back)
+        self._train_later(1000 if other else 600, back)
 
     def _toggle_hint(self):
         """The Hint button (H): green arrows for the user's book moves; the
@@ -5093,7 +5203,8 @@ class MainWindow(QMainWindow):
             board.push(move)
             if chess.polyglot.zobrist_hash(board) in transposition_keys:
                 transposition_plies.add(ply)
-        self.line_table.set_line(sans, self.ply, transposition_plies)
+        self.line_table.set_line(sans, self.ply, transposition_plies,
+                                 self._train_start if self.training is not None else None)
 
     def _update_status(self):
         board = self.board

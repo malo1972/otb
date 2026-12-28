@@ -36,6 +36,7 @@ class NotationLine extends StatefulWidget {
     required this.onTap,
     this.transpositionPlies = const {},
     this.onTranspositions,
+    this.startPly,
     this.height = notationHeight,
     this.fontSize = notationFontSize,
   });
@@ -52,6 +53,9 @@ class NotationLine extends StatefulWidget {
 
   /// Tapping the mark after the move that leads to [ply].
   final void Function(int ply)? onTranspositions;
+
+  /// Train mode: the training starts after this move, which gets a flag.
+  final int? startPly;
   final double height;
   final double fontSize;
 
@@ -178,6 +182,16 @@ class _NotationLineState extends State<NotationLine> {
           mainAxisSize: MainAxisSize.min,
           children: [
             move,
+            if (i + 1 == widget.startPly)
+              Padding(
+                padding: const EdgeInsets.only(right: _movePadding),
+                child: Icon(
+                  Icons.flag,
+                  size: widget.fontSize * 0.8,
+                  color: const Color(0xFF22AD38),
+                  semanticLabel: 'The training starts here',
+                ),
+              ),
             if (mark != null)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
