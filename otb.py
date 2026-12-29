@@ -427,9 +427,10 @@ def _make_engine_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None, fi
 # Material Symbols (Apache License 2.0) as outlines in a 24 x 24 box, so that
 # no icon font has to be shipped: the modes (Train: the dumbbell "exercise"
 # Lichess shows for Practice), the book, the train mode's marks and hint.
+# View's eye and Build's double-ended wrench are drawn for OTB.
 ICON_PATHS = {
-    "view": "M12.00,6.00 C15.80,6.00 19.17,8.11 20.81,11.48 C19.17,14.86 15.80,17.02 12.00,17.02 C8.20,17.02 4.83,14.86 3.19,11.48 C4.83,8.11 8.20,6.00 12.00,6.00 M12.00,3.98 C6.98,3.98 2.72,7.12 0.98,11.48 C2.72,15.89 6.98,18.98 12.00,18.98 C17.02,18.98 21.28,15.89 23.02,11.48 C21.28,7.12 17.02,3.98 12.00,3.98 M12.00,9.00 C13.36,9.00 14.48,10.12 14.48,11.48 C14.48,12.89 13.36,14.02 12.00,14.02 C10.64,14.02 9.52,12.89 9.52,11.48 C9.52,10.12 10.64,9.00 12.00,9.00 M12.00,6.98 C9.52,6.98 7.50,9.00 7.50,11.48 C7.50,13.97 9.52,15.98 12.00,15.98 C14.48,15.98 16.50,13.97 16.50,11.48 C16.50,9.00 14.48,6.98 12.00,6.98",
-    "build": "M13.78,15.19 L15.89,13.03 L21.89,19.03 L19.78,21.19 L13.78,15.19 M17.48,9.98 C19.45,9.98 21.00,8.44 21.00,6.52 C21.00,5.91 20.86,5.39 20.58,4.92 L17.91,7.59 L16.41,6.09 L19.08,3.42 C18.61,3.14 18.09,3.00 17.48,3.00 C15.56,3.00 14.02,4.55 14.02,6.52 C14.02,6.89 14.06,7.31 14.20,7.64 L12.38,9.52 L10.59,7.73 L11.30,7.03 L9.89,5.62 L12.00,3.47 C10.83,2.30 8.95,2.30 7.78,3.47 L4.22,7.03 L5.62,8.44 L2.81,8.44 L2.11,9.14 L5.62,12.70 L6.33,12.00 L6.33,9.14 L7.78,10.55 L8.48,9.84 L10.27,11.62 L2.86,19.03 L4.97,21.14 L16.36,9.80 C16.69,9.94 17.11,9.98 17.48,9.98",
+    "view": "M-1.24,11.50 C2.80,6.67 7.37,4.00 12.00,4.00 C16.63,4.00 21.20,6.67 25.24,11.50 C21.20,16.33 16.63,19.00 12.00,19.00 C7.37,19.00 2.80,16.33 -1.24,11.50 M0.78,11.50 C3.04,13.89 5.52,15.61 8.22,16.65 C6.58,15.45 5.61,13.53 5.61,11.50 C5.61,9.47 6.58,7.55 8.22,6.35 C5.52,7.39 3.04,9.11 0.78,11.50 M23.22,11.50 C20.96,9.11 18.48,7.39 15.78,6.35 C17.42,7.55 18.39,9.47 18.39,11.50 C18.39,13.53 17.42,15.45 15.78,16.65 C18.48,15.61 20.96,13.89 23.22,11.50 M16.83,11.50 C16.83,8.83 14.67,6.67 12.00,6.67 C9.33,6.67 7.17,8.83 7.17,11.50 C7.17,14.17 9.33,16.33 12.00,16.33 C14.67,16.33 16.83,14.17 16.83,11.50 M11.48,8.88 C12.69,8.63 13.92,9.26 14.43,10.39 C14.95,11.51 14.62,12.85 13.64,13.61 C12.66,14.37 11.29,14.36 10.32,13.58 C9.36,12.80 9.05,11.46 9.59,10.35 C9.82,10.75 10.27,10.98 10.74,10.94 C11.21,10.90 11.61,10.59 11.77,10.14 C11.92,9.70 11.81,9.21 11.48,8.88",
+    "build": "M8.52,12.87 L12.87,8.52 L12.83,8.47 L12.47,6.63 L12.83,4.78 L13.91,3.16 L15.53,2.08 L17.37,1.73 L19.22,2.08 L20.07,2.65 L16.54,4.68 L16.59,7.08 L18.64,8.32 L22.20,6.26 L22.27,6.63 L21.92,8.47 L20.84,10.09 L19.22,11.17 L17.37,11.53 L15.53,11.17 L15.48,11.13 L11.13,15.48 L11.17,15.53 L11.53,17.37 L11.17,19.22 L10.09,20.84 L8.47,21.92 L6.63,22.27 L4.78,21.92 L3.93,21.35 L7.46,19.32 L7.41,16.92 L5.36,15.68 L1.80,17.74 L1.73,17.37 L2.08,15.53 L3.16,13.91 L4.78,12.83 L6.63,12.47 L8.47,12.83 L8.52,12.87",
     "train": "M20.65,9.38 L19.25,7.97 L20.00,7.20 L16.80,4.00 L16.02,4.75 L14.60,3.33 L15.35,2.55 C15.73,2.17 16.21,1.98 16.77,1.99 C17.34,2.00 17.82,2.19 18.20,2.58 L21.43,5.80 C21.81,6.18 22.00,6.65 22.00,7.21 C22.00,7.77 21.81,8.24 21.43,8.62 L20.65,9.38 L20.65,9.38 M8.65,21.40 C8.27,21.78 7.80,21.98 7.24,21.98 C6.68,21.98 6.21,21.78 5.83,21.40 L2.60,18.18 C2.22,17.79 2.02,17.32 2.02,16.76 C2.02,16.20 2.22,15.73 2.60,15.35 L3.35,14.60 L4.78,16.02 L4.00,16.77 L7.22,20.00 L7.97,19.23 L9.40,20.65 L8.65,21.40 L8.65,21.40 M18.57,13.00 L20.00,11.57 L12.43,4.00 L11.00,5.42 L18.57,13.00 L18.57,13.00 M11.57,20.00 L13.00,18.55 L5.45,11.00 L4.00,12.43 L11.57,20.00 L11.57,20.00 M11.43,14.15 L14.18,11.43 L12.57,9.82 L9.85,12.57 L11.43,14.15 L11.43,14.15 M13.00,21.40 C12.62,21.78 12.14,21.98 11.57,21.98 C11.01,21.98 10.53,21.78 10.15,21.40 L2.60,13.85 C2.22,13.47 2.02,12.99 2.02,12.43 C2.02,11.86 2.22,11.38 2.60,11.00 L4.03,9.57 C4.41,9.19 4.88,9.00 5.44,9.00 C6.00,9.00 6.47,9.19 6.85,9.57 L8.43,11.15 L11.18,8.40 L9.60,6.85 C9.22,6.47 9.03,5.99 9.03,5.42 C9.03,4.86 9.22,4.38 9.60,4.00 L11.03,2.58 C11.41,2.19 11.88,2.00 12.44,2.00 C13.00,2.00 13.47,2.19 13.85,2.58 L21.43,10.15 C21.81,10.53 22.00,11.00 22.00,11.56 C22.00,12.12 21.81,12.59 21.43,12.97 L20.00,14.40 C19.62,14.78 19.14,14.97 18.57,14.97 C18.01,14.97 17.53,14.78 17.15,14.40 L15.60,12.82 L12.85,15.57 L14.43,17.15 C14.81,17.53 15.00,18.00 15.00,18.56 C15.00,19.12 14.81,19.59 14.43,19.98 L13.00,21.40 L13.00,21.40",
     "book": "M12.60,6.20 C15.00,4.40 19.00,4.20 22.50,5.00 L22.50,18.60 C19.00,17.80 15.00,18.00 12.60,19.80 L12.60,6.20 M11.40,6.20 C9.00,4.40 5.00,4.20 1.50,5.00 L1.50,18.60 C5.00,17.80 9.00,18.00 11.40,19.80 L11.40,6.20",
     "cloud_done": "M19.36,10.03 C18.66,6.61 15.66,3.98 12.00,3.98 C9.09,3.98 6.61,5.62 5.34,8.06 C2.34,8.34 0.00,10.92 0.00,14.02 C0.00,17.30 2.67,20.02 6.00,20.02 L18.98,20.02 C21.75,20.02 24.00,17.77 24.00,15.00 C24.00,12.38 21.94,10.22 19.36,10.03 M9.98,17.02 L6.52,13.50 L7.92,12.09 L9.98,14.16 L15.19,9.00 L16.59,10.41 L9.98,17.02",
@@ -2724,13 +2725,17 @@ def _capitals(font: QFont, height: float) -> tuple[float, float]:
     return baseline + capital.top(), capital.height()
 
 
+MODE_SYMBOL_HEIGHT = 1.15  # View's eye, of the name's capital: at the same height it looks smaller
+
+
 def _mode_symbol_box(font: QFont, x: float, height: float) -> QRectF:
-    """The square of a mode's symbol before its name: View's eye (from 4 to
-    19 in its 24 x 24 box) is as high as the name's capital, the other
-    symbols keep their proportion to it, as in the Android app."""
+    """The square of a mode's symbol before its name, sized by View's eye
+    (from 4 to 19 in its 24 x 24 box, and a little wider than the box) and
+    in the middle of the name's capital. The other symbols keep their
+    proportion to the eye."""
     top, high = _capitals(font, height)
-    size = high * 24 / 15
-    return QRectF(x, top - size * 4 / 24, size, size)
+    size = high * MODE_SYMBOL_HEIGHT * 24 / 15
+    return QRectF(x, top + high / 2 - size * 11.5 / 24, size, size)
 
 
 class StatusField(QAbstractButton):
@@ -2843,9 +2848,10 @@ def _framed(sharp: QPixmap, margin: int, ratio: int, glow: bool) -> QPixmap:
     return pixmap
 
 
-def _glowing_icon(make_icon, size: int) -> QIcon:
+def _glowing_icon(make_icon, size: int, room: int | None = None) -> QIcon:
     """A symbol switched on: lime, glowing. make_icon(size, color) -> QIcon.
-    The icon is GLOW_SCALE times `size`: the glow needs room."""
+    The glow needs `room` on every side; if not given, the icon is
+    GLOW_SCALE times `size`."""
     ratio = 2
     # made at device size, all drawing below is in device pixels
     sharp = make_icon(size * ratio, LIME).pixmap(QSize(size * ratio, size * ratio), 1.0)
@@ -2853,7 +2859,7 @@ def _glowing_icon(make_icon, size: int) -> QIcon:
     if sharp.width() != size * ratio:
         sharp = sharp.scaled(size * ratio, size * ratio, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
-    return QIcon(_framed(sharp, size // 4 * ratio, ratio, glow=True))
+    return QIcon(_framed(sharp, (size // 4 if room is None else room) * ratio, ratio, glow=True))
 
 
 ROUND_COLOR = QColor("#22ad38")  # the training round's bar and flag: the green of a right move
@@ -2979,19 +2985,27 @@ class LinkLabel(QLabel):
 
 
 class IconField(StatusField):
-    """A status bar field holding only a symbol (the engine).
-    make_icon(size, color) -> QIcon."""
+    """A status bar field holding only a symbol (the engine), a little
+    higher than the capitals of the other fields, about as the book symbol. make_icon(size, color) -> QIcon."""
+
+    HEIGHT = 1.3  # of the capitals' height
+    ART = 96 / 128  # the engine's height in its square picture, in the middle of it
 
     def __init__(self, make_icon, parent=None):
         super().__init__(parent)
         self.make_icon = make_icon
 
-    def _icon_size(self) -> int:
-        return round(QFontMetricsF(self._font()).height() * 1.35)
+    def _symbol_box(self) -> QRectF:
+        """The square of the symbol's picture."""
+        font = self._font()
+        font.setBold(True)  # as the mode's name
+        top, high = _capitals(font, self.height())
+        size = high * self.HEIGHT / self.ART
+        return QRectF((self.width() - size) / 2, top + (high - size) / 2, size, size)
 
     def sizeHint(self):
-        height = super().sizeHint().height()
-        return QSize(round(self._icon_size() * 1.3 + height * 0.5), height)
+        pad = QFontMetricsF(self._font()).height() * 0.7
+        return QSize(math.ceil(self._symbol_box().width() + 2 * pad), super().sizeHint().height())
 
     def _icon(self, size: int) -> QIcon:
         color = QColor(BUTTON_SYMBOL_COLOR if _is_green(self) else self.palette().color(QPalette.ColorRole.WindowText))
@@ -3012,15 +3026,14 @@ class IconField(StatusField):
         painter.setPen(QPen(FRAME_COLOR, 1.0) if green else Qt.PenStyle.NoPen)
         painter.setBrush(tint)
         painter.drawRoundedRect(rect, 6, 6)
-        size = self._icon_size()
-        glowing = isinstance(self, EngineButton) and self.isChecked()
-        shown = round(size * GLOW_SCALE) if glowing else size  # the glow's room around the symbol
-        pixmap = self._icon(size).pixmap(QSize(shown, shown), self.devicePixelRatioF())
-        painter.drawPixmap(
-            QRectF(rect.center().x() - shown / 2, rect.center().y() - shown / 2, shown, shown),
-            pixmap,
-            QRectF(pixmap.rect()),
-        )
+        box = self._symbol_box()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self._paint_symbol(painter, box)
+
+    def _paint_symbol(self, painter: QPainter, box: QRectF):
+        size = math.ceil(box.width() * self.devicePixelRatioF())  # in the screen's pixels, to be sharp
+        pixmap = self._icon(size).pixmap(QSize(size, size), 1.0)
+        painter.drawPixmap(box, pixmap, QRectF(pixmap.rect()))
 
 
 class EngineButton(IconField):
@@ -3045,10 +3058,16 @@ class EngineButton(IconField):
         self.setCursor(Qt.CursorShape.ArrowCursor if unavailable else Qt.CursorShape.PointingHandCursor)
         self.update()
 
-    def _icon(self, size: int) -> QIcon:
-        if self.isChecked():
-            return _glowing_icon(lambda s, color: _make_engine_icon(s, color, filled=True), size)
-        return super()._icon(size)
+    def _paint_symbol(self, painter: QPainter, box: QRectF):
+        if not self.isChecked():
+            super()._paint_symbol(painter, box)
+            return
+        size = math.ceil(box.width())
+        room = size  # enough for the glow to fade out before the picture ends
+        icon = _glowing_icon(lambda s, color: _make_engine_icon(s, color, filled=True), size, room)
+        pixmap = icon.pixmap(QSize(size + 2 * room, size + 2 * room), self.devicePixelRatioF())
+        spread = box.width() * room / size
+        painter.drawPixmap(box.adjusted(-spread, -spread, spread, spread), pixmap, QRectF(pixmap.rect()))
 
     def mousePressEvent(self, event):
         if self.unavailable:
@@ -3158,14 +3177,14 @@ class EvaluationField(StatusField):
 class BookField(StatusField):
     """The open book, as in the Android app: a book, white or black for its
     side, and next to it the sync state (signed in to Google Drive): a cloud
-    (SYNC_MARKS) or a spinner, as high as the capitals of the other fields.
+    (SYNC_MARKS) or a spinner, as high as the whole book.
     Always the same size."""
 
     SPIN_MS = 40  # the syncing spinner's step
-    # in heights of a capital: in their 24 x 24 boxes a cloud is 16 high; the
-    # book counts from the top of the fold (6.2) to the pages' lower outer
-    # corners (18.6), the pages' curves reach a bit beyond the text
-    BOOK, MARK, GAP = 24 / 12.4, 24 / 16, 0.45
+    # in heights of a capital: in their 24 x 24 boxes a cloud is 16 high,
+    # the book 15.4 with its curves; from the top of the fold (6.2) to the
+    # pages' lower outer corners (18.6) the book is as high as a capital
+    BOOK, MARK, GAP = 24 / 12.4, 15.4 / 12.4 * 24 / 16, 0.45
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3229,7 +3248,7 @@ class BookField(StatusField):
         color = BUTTON_SYMBOL_COLOR if _is_green(self) else self.palette().color(QPalette.ColorRole.WindowText)
         painter.setPen(QPen(color, box.width() * 0.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        room = (box.width() - box.width() / self.MARK) / 2 + box.width() * 0.05  # as high as a cloud
+        room = box.width() * ((1 - 16 / 24) / 2 + 0.05)  # as high as a cloud
         turn = time.monotonic() % 1.0  # one turn a second
         painter.drawArc(box.adjusted(room, room, -room, -room), round(-turn * 360 * 16), 270 * 16)
 

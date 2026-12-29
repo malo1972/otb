@@ -2532,7 +2532,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Widget _modeContent(_Mode mode, double fontSize) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      mode.icon(size: fontSize * 1.25),
+      mode.icon(size: fontSize * 1.4),
       SizedBox(width: fontSize * 0.35),
       Flexible(
         child: IndexedStack(
@@ -3265,28 +3265,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 /// The pages of the menu panel.
 enum _MenuPage { main, books, settings }
 
-/// The three modes, each with its board colour (see the colour schemes).
+/// The four modes, each with its board colour (see the colour schemes).
 enum _Mode {
-  view('View', 'Explore the book, moves are not saved', Icons.visibility_outlined, _viewTextColor),
-  build('Build', 'Every move you play is saved to the book', Icons.construction, _buildTextColor),
-  train('Train', 'Play your book moves from memory', null, _trainTextColor),
-  trainStar('Stars', 'Train only your star lines', null, _trainTextColor, star: true);
+  view('View', 'Explore the book, moves are not saved', _viewTextColor),
+  build('Build', 'Every move you play is saved to the book', _buildTextColor),
+  train('Train', 'Play your book moves from memory', _trainTextColor),
+  trainStar('Stars', 'Train only your star lines', _trainTextColor);
 
-  const _Mode(this.label, this.description, this._icon, this.color, {this.star = false});
+  const _Mode(this.label, this.description, this.color);
   final String label;
   final String description; // as in the desktop app
-  final IconData? _icon; // null: Train's dumbbell, drawn (see path_icon.dart)
   final Color color;
 
-  /// Stars mode: a lime star instead of the dumbbell.
-  final bool star;
-
   /// The mode's symbol in its color (Stars mode's in lime).
-  Widget icon({double? size}) => star
-      ? Icon(Icons.star, size: size, color: lime)
-      : _icon != null
-      ? Icon(_icon, size: size, color: color)
-      : PathIcon(exerciseSymbol, size: size, color: color);
+  Widget icon({double? size}) => switch (this) {
+    view => PathIcon(eyeSymbol, size: size, color: color),
+    build => PathIcon(wrenchSymbol, size: size, color: color),
+    train => PathIcon(exerciseSymbol, size: size, color: color),
+    trainStar => Icon(Icons.star, size: size, color: lime),
+  };
 }
 
 /// Sync Books' state, next to the book in the book button.
