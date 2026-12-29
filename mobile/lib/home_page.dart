@@ -2604,14 +2604,58 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted && chosen != null) _setMode(chosen);
   }
 
+  /// On top of the Books page, large: the White and the Black book in the
+  /// app, by name; the one on the board has a check mark.
+  Widget _loadedBooks() => Container(
+    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    decoration: BoxDecoration(color: _buttonColor, borderRadius: BorderRadius.circular(12)),
+    child: Column(
+      spacing: 10,
+      children: [
+        for (final side in BookSide.values)
+          Row(
+            children: [
+              _SideBook(side: side, fontSize: 20),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    text: '${side.marker}: ',
+                    children: [
+                      _hasBook(side)
+                          ? TextSpan(
+                              text: (settings.bookName(side) ?? side.name).replaceFirst(
+                                RegExp(r'\.(bin|zip|otb)$', caseSensitive: false),
+                                '',
+                              ),
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            )
+                          : const TextSpan(
+                              text: 'no book',
+                              style: TextStyle(color: Color(0xFF9E9E9E)),
+                            ),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 20, color: Color(0xFFFFFFFF)),
+                ),
+              ),
+              if (side == _activeBook) const Icon(Icons.check, color: lime, semanticLabel: 'on the board'),
+            ],
+          ),
+      ],
+    ),
+  );
+
   List<Widget> _bookItems() => [
     ..._subPageHeader('Books'),
+    _loadedBooks(),
     ListTile(
       leading: const Icon(Icons.folder_open),
       title: const Text('Import Book'),
-      subtitle: Text(
-        _activeBook == null ? 'No book yet' : '${_activeBook!.marker}: ${settings.bookName(_activeBook!)}',
-      ),
+      subtitle: const Text('A White or Black book from a file'),
       onTap: () {
         _closeMenu();
         _openBookMenu();
