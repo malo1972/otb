@@ -63,11 +63,11 @@ final _trainColorScheme = _plainScheme(const Color(0xFFDEE4DE), const Color(0xFF
 const _buttonColor = Color(0xFF3A3D42);
 const _buttonColorDisabled = Color(0xFF232528);
 
-/// The mode in the status line, in the colour of its board, a little
-/// lighter so it reads on black: blue-grey (view), red (build), green (train).
-const _viewTextColor = Color(0xFF8DA7B1);
-const _buildTextColor = Color(0xFFE06060);
-const _trainTextColor = Color(0xFF8CC060);
+/// The modes' symbols and names, bright so they stand out on the dark
+/// fields: blue (view), red (build), green (train); Stars is lime.
+const _viewTextColor = Color(0xFF3DA5FF);
+const _buildTextColor = Color(0xFFFF4545);
+const _trainTextColor = Color(0xFF2EE65C);
 
 /// Train mode: a right move gets a green check mark, a wrong one a red cross.
 const _rightColor = Color(0xFF22AD38);
@@ -3270,19 +3270,19 @@ enum _Mode {
   view('View', 'Explore the book, moves are not saved', _viewTextColor),
   build('Build', 'Every move you play is saved to the book', _buildTextColor),
   train('Train', 'Play your book moves from memory', _trainTextColor),
-  trainStar('Stars', 'Train only your star lines', _trainTextColor);
+  trainStar('Stars', 'Train only your star lines', lime);
 
   const _Mode(this.label, this.description, this.color);
   final String label;
   final String description; // as in the desktop app
   final Color color;
 
-  /// The mode's symbol in its color (Stars mode's in lime).
+  /// The mode's symbol in its color.
   Widget icon({double? size}) => switch (this) {
     view => PathIcon(eyeSymbol, size: size, color: color),
     build => PathIcon(wrenchSymbol, size: size, color: color),
     train => PathIcon(exerciseSymbol, size: size, color: color),
-    trainStar => Icon(Icons.star, size: size, color: lime),
+    trainStar => Icon(Icons.star, size: size, color: color),
   };
 }
 
@@ -3385,7 +3385,7 @@ class _SideBook extends StatelessWidget {
     // of the fold (6.2) to the pages' lower outer corners (18.6), the pages'
     // curves reach a bit beyond the text
     final size = high * 24 / 12.4;
-    final mark = high * 24 / 16;
+    final mark = high * 15.4 / 12.4 * 24 / 16; // as high as the whole book
     return Semantics(
       label: '${side.marker} book${state == null ? '' : ', ${state.label}'}',
       child: Row(
@@ -3406,7 +3406,7 @@ class _SideBook extends StatelessWidget {
               dimension: mark,
               child: switch (state) {
                 _SyncState.syncing => Padding(
-                  padding: EdgeInsets.all((mark - high) / 2),
+                  padding: EdgeInsets.all(mark * (1 - 16 / 24) / 2),
                   child: const CircularProgressIndicator(
                     strokeWidth: 2,
                     strokeAlign: CircularProgressIndicator.strokeAlignInside,

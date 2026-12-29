@@ -505,10 +505,10 @@ def _material_icon(name: str, color: QColor, size: int = 24) -> QIcon:
 # text, symbol, description, and the text color on a dark and on a light
 # window background.
 MODES = {
-    "VIEW": ("View", "view", "Explore the book, moves are not saved", "#8da7b1", "#4f6e7a"),
-    "BUILD": ("Build", "build", "Every move you play is saved to the book", "#e06060", "#b83232"),
-    "TRAIN": ("Train", "train", "Play your book moves from memory", "#8cc060", "#3f7f1e"),
-    "STAR": ("Stars", "star", "Train only your star lines", "#8cc060", "#3f7f1e"),  # the star in lime
+    "VIEW": ("View", "view", "Explore the book, moves are not saved", "#3da5ff", "#0064d2"),
+    "BUILD": ("Build", "build", "Every move you play is saved to the book", "#ff4545", "#d01616"),
+    "TRAIN": ("Train", "train", "Play your book moves from memory", "#2ee65c", "#0a8a2c"),
+    "STAR": ("Stars", "star", "Train only your star lines", "#d1fe17", "#6b7f00"),
 }
 TRAIN_MODES = ("TRAIN", "STAR")
 STAR_COLOR = QColor("#ffc31f")  # stars: moves marked as important
@@ -541,11 +541,6 @@ def _hover_row_color(widget: QWidget | None) -> QColor:
     return GREEN_HOVER_ROW if _is_green(widget) else HOVER_ROW_COLOR
 
 
-
-
-def _mode_symbol_color(mode: str, widget: QWidget) -> QColor:
-    """As the mode's text; Stars mode's star is lime, as in the Android app."""
-    return LIME if mode == "STAR" else _mode_color(mode, widget)
 
 
 def _mode_color(mode: str, widget: QWidget) -> QColor:
@@ -2751,15 +2746,12 @@ class StatusField(QAbstractButton):
         self.color: QColor | None = None  # text and symbol; None: the window's text color
         self.tint: QColor | None = None  # background; None: the window's text color
         self.bold = False
-        self.icon_color: QColor | None = None  # the symbol, if not in the text's color
         self._hover = False
 
     def set_content(self, text: str, icon_name: str | None = None, color: QColor | None = None,
-                    tint: QColor | None = None, bold: bool = False,
-                    icon_color: QColor | None = None):
+                    tint: QColor | None = None, bold: bool = False):
         self.setText(text)
         self.icon_name, self.color, self.tint, self.bold = icon_name, color, tint, bold
-        self.icon_color = icon_color
         self.updateGeometry()
         self.update()
 
@@ -2808,7 +2800,7 @@ class StatusField(QAbstractButton):
         x = rect.left() + metrics.height() * 0.7
         if self.icon_name:
             square = _mode_symbol_box(font, x, self.height())
-            _paint_icon(painter, self.icon_name, square, self.icon_color or color)
+            _paint_icon(painter, self.icon_name, square, color)
             x += square.width() + metrics.height() * 0.4
         painter.setFont(font)
         painter.setPen(color)
@@ -3095,7 +3087,6 @@ class ModeRow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         label, self.icon_name, description, _dark, _light = MODES[mode]
         self.color = _mode_color(mode, field)
-        self.icon_color = _mode_symbol_color(mode, field)
         self.label, self.rest = label, f"({MODE_KEYS[mode]}) {description}"
         self.current = current
         self.action: QAction | None = None  # its entry in the menu
@@ -3137,7 +3128,7 @@ class ModeRow(QWidget):
         name, rest, _width = self._layout()
         height = QFontMetricsF(self.font()).height()
         _paint_icon(painter, self.icon_name, _mode_symbol_box(self.font(), height * 0.7, self.height()),
-                    self.icon_color)
+                    self.color)
         rest_color = BUTTON_SYMBOL_COLOR if green else self.palette().color(QPalette.ColorRole.WindowText)
         for x, text, font, color in ((name, self.label, self.font(), self.color),
                                      (rest, self.rest, self.rest_font, rest_color)):
@@ -5271,8 +5262,7 @@ class MainWindow(QMainWindow):
         self._show_opening(board)
         label, icon, _description, _dark, _light = MODES[self.mode]
         color = _mode_color(self.mode, self)
-        self.mode_field.set_content(label, icon, color, tint=color, bold=True,
-                                    icon_color=_mode_symbol_color(self.mode, self))
+        self.mode_field.set_content(label, icon, color, tint=color, bold=True)
         self.book_field.set_side(self.book_side)
         self._update_book_tip()
 
