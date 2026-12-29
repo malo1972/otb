@@ -562,6 +562,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final path = '${folder.path}/${side.name}.bin';
     try {
       await _backgroundSync; // not while it works on the file
+      if (await CoreBridge.isUnsaved(path) && !await _confirmLoss(side, file.name)) {
+        await picked.delete();
+        return;
+      }
+      await _backgroundSync; // one may have started while the question was open
       await CoreBridge.installBook(picked.path, path);
     } catch (error) {
       if (await picked.exists()) await picked.delete();
@@ -572,6 +577,27 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     settings.setBook(side, path, name);
     await _activate(side);
     if (info.package && info.notes > 0) _message('${info.notes} notes came with the book');
+  }
+
+  /// Open Book: the book it replaces has changes that are only in the app.
+  Future<bool> _confirmLoss(BookSide side, String fileName) async {
+    if (!mounted) return false;
+    final replace = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        icon: const Icon(Icons.warning_amber),
+        title: Text('Replace ${side.marker} book?'),
+        content: Text(
+          '$fileName replaces your ${side.marker} book ${_shownBookName(side)} in the app. '
+          'That book has changes that are neither synced nor exported. They will be lost.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Replace')),
+        ],
+      ),
+    );
+    return replace ?? false;
   }
 
   /// Opens the stored book of [side]: the board turns to that side and goes
@@ -1314,13 +1340,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (side == null) return;
     try {
       final (path, name) = await _exportFile(side, withNotes);
-      await SharePlus.instance.share(
+      final result = await SharePlus.instance.share(
         ShareParams(
           files: [XFile(path, mimeType: 'application/octet-stream')],
           fileNameOverrides: [name],
           subject: name,
         ),
       );
+      if (result.status == ShareResultStatus.success) await CoreBridge.markSaved(settings.bookPath(side)!, withNotes);
     } catch (error) {
       _message('Could not share the book: $error');
     }
@@ -1334,7 +1361,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final (path, name) = await _exportFile(side, withNotes);
       final bytes = await io.File(path).readAsBytes();
       final saved = await FilePicker.saveFile(dialogTitle: 'Save Book', fileName: name, bytes: bytes);
-      if (saved != null) _message('Book saved');
+      if (saved == null) return;
+      await CoreBridge.markSaved(settings.bookPath(side)!, withNotes);
+      _message('Book saved');
     } catch (error) {
       _message('Could not save the book: $error');
     }

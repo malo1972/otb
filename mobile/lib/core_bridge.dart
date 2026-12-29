@@ -294,6 +294,13 @@ class CoreBridge {
   /// Makes a picked file the book at [path]; a package brings its notes.
   static Future<void> installBook(String picked, String path) => _call('install_book', [picked, path]);
 
+  /// Whether replacing the book at [path] would lose something: changed since
+  /// it was last opened from a file, exported, shared or synced.
+  static Future<bool> isUnsaved(String path) async => (await _call('is_unsaved', [path]))['unsaved'] as bool;
+
+  /// The book at [path] was exported or shared, with or without its notes.
+  static Future<void> markSaved(String path, bool withNotes) => _call('mark_saved', [path, withNotes]);
+
   /// Writes the open book with its notes as one .otb file.
   static Future<void> exportPackage(String path) => _call('export_package', [path]);
 

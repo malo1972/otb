@@ -6,6 +6,7 @@ returns plain strings, the results as JSON.
 A position is given as its line from the starting position: UCI moves
 separated by spaces ("" = starting position)."""
 
+import hashlib
 import json
 import os
 import pkgutil
@@ -23,6 +24,7 @@ from otb_core import (
     load_book,
     mastery_day,
     notes_path,
+    parse_notes,
     read_package,
     scan_pgn_players,
     unpack_package,
@@ -67,7 +69,58 @@ def install_book(picked: str, path: str) -> str:
         except FileNotFoundError:
             pass
     _trained_lines(path).clear()
+    _write_saved(path, _content(path))  # the user has the file it came from
     return "{}"
+
+
+def _content(path: str) -> str:
+    """Tells one state of a book and its notes from another."""
+    digest = hashlib.sha256()
+    for name in (path, notes_path(path)):
+        try:
+            with open(name, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            data = b""
+        digest.update(b"%d:" % len(data) + data)
+    return digest.hexdigest()
+
+
+def _write_saved(path: str, content: str) -> None:
+    with open(path + ".saved", "w", encoding="ascii") as f:
+        f.write(content)
+
+
+def _has_notes(path: str) -> bool:
+    try:
+        with open(notes_path(path), "rb") as f:
+            return bool(parse_notes(f.read())[2])
+    except FileNotFoundError:
+        return False
+    except ValueError:
+        return True  # unreadable, but there is something
+
+
+def mark_saved(path: str, with_notes: bool) -> str:
+    """The book was exported or shared: there is a copy outside the app. Not
+    if it has notes and they were left out."""
+    if with_notes or not _has_notes(path):
+        _write_saved(path, _content(path))
+    return "{}"
+
+
+def is_unsaved(path: str) -> str:
+    """{"unsaved": whether replacing the book would lose something}: it has
+    moves or notes, and changed since it was last opened from a file,
+    exported, shared or synced."""
+    if not os.path.exists(path) or not (load_book(path)[0] or _has_notes(path)):
+        return json.dumps({"unsaved": False})
+    try:
+        with open(path + ".saved", encoding="ascii") as f:
+            saved = f.read()
+    except FileNotFoundError:
+        saved = ""
+    return json.dumps({"unsaved": saved != _content(path)})
 
 
 def export_package(path: str) -> str:
@@ -427,7 +480,7 @@ def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decis
     {"status": "error", "text": ...}. Afterwards reopen the book or call
     refresh_book. Runs in a thread of its own (MainActivity), so the book
     can be used meanwhile; it touches only the files."""
-    from otb_sync import Decision, SyncState
+    from otb_sync import Decision, SyncState, file_stamps
     from otb_sync import sync_book as sync
 
     def work(drive):
@@ -439,6 +492,9 @@ def sync_book(token: str, kind: str, state_dir: str, path: str, name: str, decis
             return {"status": "decide", "reason": question.reason, "can_merge": question.can_merge,
                     "empty": question.empty, "deletes": question.deletes}
         _auto().done(path, result.stamp)
+        content = _content(path)
+        if file_stamps(path) == result.stamp:  # not changed again meanwhile
+            _write_saved(path, content)
         return {"status": "ok", "text": result.describe()}
 
     answer = _on_drive(token, kind, work, name)
@@ -467,6 +523,7 @@ def open_drive_book(token: str, kind: str, state_dir: str, path: str, name: str,
         try:
             text = fetch(drive, SyncState(state_dir), path, name, bool(replace)).describe()
             _trained_lines(path).clear()  # of the book that was here
+            _write_saved(path, _content(path))
             return {"status": "ok", "text": text}
         except Occupied:
             return {"status": "occupied"}

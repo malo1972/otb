@@ -454,6 +454,40 @@ class BridgeTest(SyncTestCase):
         self.assertIn("b3", [m["san"] for m in json.loads(self.bridge.book_moves(""))])
         self.assertIsNotNone(self.bridge._session)  # the training goes on
 
+    def unsaved(self):
+        return json.loads(self.bridge.is_unsaved(self.phone.path))["unsaved"]
+
+    def test_unsaved_until_synced_or_exported(self):
+        """Open Book warns before it replaces a book with changes that are only in the app."""
+        path = self.phone.path
+        self.assertTrue(self.unsaved())  # never saved from the app
+        self.sync()
+        self.assertFalse(self.unsaved())
+        self.bridge.open_book(path)
+        self.assertFalse(self.unsaved())
+        self.bridge.add_move("", "c2c4")
+        self.assertTrue(self.unsaved())
+        self.bridge.mark_saved(path, False)  # exported; there are no notes to leave out
+        self.assertFalse(self.unsaved())
+        self.bridge.set_note("", "a note")
+        self.assertTrue(self.unsaved())
+        self.bridge.mark_saved(path, False)  # the book alone: its note would be lost
+        self.assertTrue(self.unsaved())
+        self.bridge.mark_saved(path, True)
+        self.assertFalse(self.unsaved())
+
+    def test_unsaved_after_opening_a_file_or_a_new_book(self):
+        path = self.phone.path
+        picked = path + ".picked"
+        shutil.copy(self.pc.path, picked)
+        self.bridge.install_book(picked, path)
+        self.bridge.open_book(path)
+        self.assertFalse(self.unsaved())
+        self.bridge.add_move("", "c2c4")
+        self.assertTrue(self.unsaved())
+        self.bridge.new_book(path, "White")  # empty: nothing to lose
+        self.assertFalse(self.unsaved())
+
     def test_many_deletes(self):
         self.sync()
         old = self.phone.path + ".old"

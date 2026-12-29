@@ -3601,8 +3601,8 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Switch Book")
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(f"There is no {other} book yet.")
-        box.setInformativeText(f"Load a book for your {other} repertoire, or create a new one.")
-        load = box.addButton(f"Load {other} Book…", QMessageBox.ButtonRole.AcceptRole)
+        box.setInformativeText(f"Open a book for your {other} repertoire, or create a new one.")
+        load = box.addButton(f"Open {other} Book…", QMessageBox.ButtonRole.AcceptRole)
         new = box.addButton("New Book…", QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(load)
@@ -3649,7 +3649,7 @@ class MainWindow(QMainWindow):
 
         # the two books, one per side, as in the Android app
         for side in ("White", "Black"):
-            load_action = QAction(f"Load {side} Book…", self)
+            load_action = QAction(f"Open {side} Book…", self)
             load_action.triggered.connect(lambda _checked, side=side: self._load_book_dialog(side))
             file_menu.addAction(load_action)
 
@@ -3760,7 +3760,7 @@ class MainWindow(QMainWindow):
             "from memory; OTB plays the other side. <i>Hint</i> (H) shows your book moves. "
             "It starts from the position on the board and asks every line from there once; 3/17 means "
             "3 of 17 lines are trained. A line with a mistake or a hint comes again.</p>"
-            "<p>Two books, one for White and one for Black (<i>File > Load White / Black "
+            "<p>Two books, one for White and one for Black (<i>File > Open White / Black "
             "Book</i>): click the book at the bottom right to switch.</p>"
             "<p>Play moves on the board, or click a move in the list.</p>"
             "<p>Right-click a move (build mode) to edit its weight or delete it "
@@ -4112,7 +4112,7 @@ class MainWindow(QMainWindow):
         other_path = self._book_slot(other)
         lines = (
             f"Current book: {name(self.book.path)} ({self.book_side})",
-            f"Click to switch to {other} book ({name(other_path)})" if other_path else f"Click to load a {other} book",
+            f"Click to switch to {other} book ({name(other_path)})" if other_path else f"Click to open a {other} book",
             {None: "Not signed in to Google Drive", "syncing": "Syncing…", "synced": "Synced with Google Drive",
              "unsynced": "Not synced yet (sync now: Ctrl+Shift+S)",
              "offline": "Offline, not synced yet",
@@ -4313,29 +4313,29 @@ class MainWindow(QMainWindow):
             _settings().setValue("book_folder", dialog.folder)
 
     def _load_book_dialog(self, side: str):
-        """File > Load White / Black Book: a book file becomes the book of that side."""
+        """File > Open White / Black Book: a book file becomes the book of that side."""
         path, _ = QFileDialog.getOpenFileName(
-            self, f"Load {side} Book", self._book_folder(),
+            self, f"Open {side} Book", self._book_folder(),
             f"Books (*.bin *{PACKAGE_EXTENSION});;Polyglot books (*.bin);;"
             f"Books with notes (*{PACKAGE_EXTENSION});;All files (*)",
         )
         if not path:
             return
         if path.lower().endswith(PACKAGE_EXTENSION):
-            path = self._unpack_package(path, f"Load {side} Book")
+            path = self._unpack_package(path, f"Open {side} Book")
             if path is None:
                 return
         other = "Black" if side == "White" else "White"
         try:
             color = Book.open(path).color
         except OSError as error:
-            QMessageBox.warning(self, f"Load {side} Book", f"Could not open {path}:\n{error}")
+            QMessageBox.warning(self, f"Open {side} Book", f"Could not open {path}:\n{error}")
             return
         if color == other:
             reply = QMessageBox.question(
                 self,
-                f"Load {side} Book",
-                f"{os.path.basename(path)} is marked as a {other} repertoire.\nLoad it as your {side} book anyway?",
+                f"Open {side} Book",
+                f"{os.path.basename(path)} is marked as a {other} repertoire.\nOpen it as your {side} book anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
