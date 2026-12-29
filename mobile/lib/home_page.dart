@@ -527,9 +527,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Lets the user pick the White or the Black book: a Polyglot book, or an
   /// .otb file (book with notes). A file marked as a book of the other side
   /// is refused; otherwise it is stored and opened.
-  Future<void> _importBook(BookSide side) async {
-    _flushNote(); // into the open book, before an import may replace its file
-    final files = await FilePicker.pickFiles(dialogTitle: 'Import ${side.marker} Book');
+  Future<void> _openBookFile(BookSide side) async {
+    _flushNote(); // into the open book, before another may replace its file
+    final files = await FilePicker.pickFiles(dialogTitle: 'Open ${side.marker} Book');
     if (files.isEmpty) return;
     final file = files.first;
     // The app keeps its own copy: Android hands out picked files only for a while.
@@ -565,13 +565,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await CoreBridge.installBook(picked.path, path);
     } catch (error) {
       if (await picked.exists()) await picked.delete();
-      _message('Could not import ${file.name}: $error');
+      _message('Could not open ${file.name}: $error');
       return;
     }
     final name = info.package && (info.name?.isNotEmpty ?? false) ? info.name! : file.name;
     settings.setBook(side, path, name);
     await _activate(side);
-    if (info.package && info.notes > 0) _message('${info.notes} notes imported with the book');
+    if (info.package && info.notes > 0) _message('${info.notes} notes came with the book');
   }
 
   /// Opens the stored book of [side]: the board turns to that side and goes
@@ -2375,12 +2375,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return active != null && _hasBook(active.other) ? active.other : null;
   }
 
-  /// Import Book: which one, White or Black; two touch areas with a line between them.
+  /// Open Book: which one, White or Black; two touch areas with a line between them.
   void _openBookMenu() {
     showDialog<void>(
       context: context,
       builder: (dialog) => SimpleDialog(
-        title: const Text('Import Book'),
+        title: const Text('Open Book'),
         clipBehavior: Clip.antiAlias,
         contentPadding: const EdgeInsets.only(top: 12),
         children: [
@@ -2389,11 +2389,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               leading: _sideDisc(side),
-              title: Text('Import ${side.marker} Book'),
-              subtitle: Text(settings.bookName(side) ?? 'Not imported yet'),
+              title: Text('Open ${side.marker} Book'),
               onTap: () {
                 Navigator.pop(dialog);
-                _importBook(side);
+                _openBookFile(side);
               },
             ),
           ],
@@ -2469,7 +2468,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ListTile(
         leading: const Icon(Icons.file_upload_outlined),
         title: const Text('Import PGN'),
-        subtitle: Text(_buildMode ? 'Adds the games of a PGN file to the book' : 'In build mode'),
+        subtitle: Text(
+          _activeBook == null
+              ? 'No book yet'
+              : 'Add the games of the PGN file to the current book: ${_shownBookName(_activeBook!)}'
+                    '${_buildMode ? '' : '\n(only in build mode)'}',
+        ),
         enabled: _buildMode && _activeBook != null,
         onTap: () {
           _closeMenu();
@@ -2479,7 +2483,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ListTile(
         leading: const Icon(Icons.menu_book_outlined),
         title: const Text('Books'),
-        subtitle: const Text('Import, new, share / export'),
+        subtitle: const Text('Open, new, share / export'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => setState(() => _menuPage = _MenuPage.books),
       ),
@@ -2627,12 +2631,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ),
   );
 
+  /// The name of [side]'s book without the file ending.
+  String _shownBookName(BookSide side) =>
+      (settings.bookName(side) ?? side.name).replaceFirst(RegExp(r'\.(bin|zip|otb)$', caseSensitive: false), '');
+
   Widget _loadedBook(BookSide side) {
     final loaded = _hasBook(side);
-    final name = (settings.bookName(side) ?? side.name).replaceFirst(
-      RegExp(r'\.(bin|zip|otb)$', caseSensitive: false),
-      '',
-    );
+    final name = _shownBookName(side);
     return InkWell(
       onTap: !loaded || _opening
           ? null
@@ -2676,7 +2681,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _loadedBooks(),
     ListTile(
       leading: const Icon(Icons.folder_open),
-      title: const Text('Import Book'),
+      title: const Text('Open Book'),
       subtitle: const Text('A White or Black book from a file'),
       onTap: () {
         _closeMenu();
@@ -2990,9 +2995,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: book == null
                   ? const SizedBox.shrink()
                   : field(
-                      tooltip: target != null ? 'Switch to ${target.marker}' : 'Import a White and a Black book first',
-                      onTap: () =>
-                          target != null ? _activate(target) : _message('Import a White and a Black book first'),
+                      tooltip: target != null ? 'Switch to ${target.marker}' : 'Open a White and a Black book first',
+                      onTap: () => target != null ? _activate(target) : _message('Open a White and a Black book first'),
                       child: _SideBook(side: book, fontSize: size, sync: _syncState),
                     ),
             ),
@@ -3148,7 +3152,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 TextButton.icon(
                                   onPressed: _openBookMenu,
                                   icon: const Icon(Icons.folder_open),
-                                  label: const Text('Import a book'),
+                                  label: const Text('Open a book'),
                                 ),
                                 TextButton.icon(
                                   onPressed: _openFromDrive,

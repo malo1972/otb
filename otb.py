@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import html
 import json
 import math
 import os
@@ -149,6 +150,7 @@ from PyQt6.QtWidgets import (
     QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
+    QToolTip,
     QVBoxLayout,
     QWidgetAction,
     QWidget,
@@ -3514,7 +3516,6 @@ class MainWindow(QMainWindow):
         self.status_label.setContentsMargins(6, 0, 6, 0)
         # Sync Books: shown as a mark on the book field's symbol
         self._sync_state: str | None = None
-        self._sync_tip = ""
         self._auto_sync = AutoSync()  # when to sync by itself, see _check_synced
         self._sync_background = False  # the sync going on doesn't lock the window
         self._after_sync = None  # what the user asked for during such a sync
@@ -4095,23 +4096,32 @@ class MainWindow(QMainWindow):
         """The books Sync Books syncs: the White and the Black one."""
         return [path for path in map(self._book_slot, ("White", "Black")) if path]
 
-    def _set_sync_state(self, state: str | None, tip: str = ""):
+    def _set_sync_state(self, state: str | None):
         """The mark on the book symbol: "syncing", "synced", "unsynced",
         "offline", "problem" (needs the user); None (not signed in): no mark. The tooltip says it in words."""
         self._sync_state = state
-        self._sync_tip = "" if state is None else "\n".join(filter(None, (
-            {"syncing": "Syncing…", "synced": "Synced with Google Drive", "unsynced": "Not synced yet",
-             "offline": "Offline, not synced yet", "problem": "Not synced: needs your attention"}[state],
-            tip,
-            "Sync now: Ctrl+Shift+S" if state in ("unsynced", "offline", "problem") else "")))
         self.book_field.set_sync(state)
         self._update_book_tip()
 
     def _update_book_tip(self):
+        """Three lines, larger than other tooltips: the open book, what a click does, the sync state."""
+        def name(path: str) -> str:
+            return os.path.splitext(os.path.basename(path))[0]
+
         other = "Black" if self.book_side == "White" else "White"
-        tip = (f"{self.book.path}\n{self.book_side} book; click: "
-               + (f"switch to the {other} book" if self._book_slot(other) else f"load a {other} book"))
-        self.book_field.setToolTip(f"{tip}\n\n{self._sync_tip}" if self._sync_tip else tip)
+        other_path = self._book_slot(other)
+        lines = (
+            f"Current book: {name(self.book.path)} ({self.book_side})",
+            f"Click to switch to {other} book ({name(other_path)})" if other_path else f"Click to load a {other} book",
+            {None: "Not signed in to Google Drive", "syncing": "Syncing…", "synced": "Synced with Google Drive",
+             "unsynced": "Not synced yet (sync now: Ctrl+Shift+S)",
+             "offline": "Offline, not synced yet",
+             "problem": "Not synced: needs your attention (Ctrl+Shift+S)"}[self._sync_state],
+        )
+        size = QToolTip.font().pointSizeF() * 1.25
+        self.book_field.setToolTip(
+            f'<div style="white-space: pre; font-size: {size:.1f}pt; line-height: 130%">'
+            + "<br>".join(map(html.escape, lines)) + "</div>")
 
     def _watch_book(self):
         """Shows what another program changed in the open book, e.g. a second
@@ -4138,7 +4148,7 @@ class MainWindow(QMainWindow):
             return
         books = self._synced_books()
         if self._sync_state == "synced" and self._auto_sync.unsynced(books):
-            self._set_sync_state("unsynced", "Changed since the last sync")
+            self._set_sync_state("unsynced")
         due = self._auto_sync.due(books)
         if due and QApplication.activeModalWidget() is None:
             self._sync_in_background(due)
@@ -4169,9 +4179,9 @@ class MainWindow(QMainWindow):
         if not self._google_token():  # withdrawn, or signed out meanwhile
             self._set_sync_state(None)
         elif outcome.get("offline"):
-            self._set_sync_state("offline", "\n".join(self._sync_problems))
+            self._set_sync_state("offline")
         elif self._sync_problems or self._auto_sync.waiting(self._synced_books()):
-            self._set_sync_state("problem", "\n".join(self._sync_problems) or "A question about a book is open")
+            self._set_sync_state("problem")
         elif self._auto_sync.unsynced(self._synced_books()):
             self._set_sync_state("unsynced")
         else:
