@@ -2375,24 +2375,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return active != null && _hasBook(active.other) ? active.other : null;
   }
 
-  /// Import White Book, Import Black Book.
+  /// Import Book: which one, White or Black; two touch areas with a line between them.
   void _openBookMenu() {
     showDialog<void>(
       context: context,
       builder: (dialog) => SimpleDialog(
         title: const Text('Import Book'),
+        clipBehavior: Clip.antiAlias,
+        contentPadding: const EdgeInsets.only(top: 12),
         children: [
-          for (final side in BookSide.values)
+          for (final side in BookSide.values) ...[
+            const Divider(height: 1),
             ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               leading: _sideDisc(side),
               title: Text('Import ${side.marker} Book'),
               subtitle: Text(settings.bookName(side) ?? 'Not imported yet'),
-              trailing: side == _activeBook ? const Icon(Icons.check) : null,
               onTap: () {
                 Navigator.pop(dialog);
                 _importBook(side);
               },
             ),
+          ],
         ],
       ),
     );
@@ -2605,49 +2609,67 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   /// On top of the Books page, large: the White and the Black book in the
-  /// app, by name; the one on the board has a check mark.
-  Widget _loadedBooks() => Container(
-    margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(color: _buttonColor, borderRadius: BorderRadius.circular(12)),
-    child: Column(
-      spacing: 10,
-      children: [
-        for (final side in BookSide.values)
-          Row(
-            children: [
-              _SideBook(side: side, fontSize: 20),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    text: '${side.marker}: ',
-                    children: [
-                      _hasBook(side)
-                          ? TextSpan(
-                              text: (settings.bookName(side) ?? side.name).replaceFirst(
-                                RegExp(r'\.(bin|zip|otb)$', caseSensitive: false),
-                                '',
-                              ),
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            )
-                          : const TextSpan(
-                              text: 'no book',
-                              style: TextStyle(color: Color(0xFF9E9E9E)),
-                            ),
-                    ],
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 20, color: Color(0xFFFFFFFF)),
-                ),
-              ),
-              if (side == _activeBook) const Icon(Icons.check, color: lime, semanticLabel: 'on the board'),
-            ],
-          ),
-      ],
+  /// app, by name; the one on the board has a check mark. A tap closes the
+  /// menu and opens that book, if it is not on the board already.
+  Widget _loadedBooks() => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+    child: Material(
+      color: _buttonColor,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          _loadedBook(BookSide.white),
+          const Divider(height: 1, color: Color(0xFF6A6E75)),
+          _loadedBook(BookSide.black),
+        ],
+      ),
     ),
   );
+
+  Widget _loadedBook(BookSide side) {
+    final loaded = _hasBook(side);
+    final name = (settings.bookName(side) ?? side.name).replaceFirst(
+      RegExp(r'\.(bin|zip|otb)$', caseSensitive: false),
+      '',
+    );
+    return InkWell(
+      onTap: !loaded || _opening
+          ? null
+          : () {
+              _closeMenu();
+              if (side != _activeBook) _activate(side);
+            },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            _SideBook(side: side, fontSize: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  text: '${side.marker}: ',
+                  children: [
+                    TextSpan(
+                      text: loaded ? name : 'no book',
+                      style: loaded
+                          ? const TextStyle(fontWeight: FontWeight.bold)
+                          : const TextStyle(color: Color(0xFF9E9E9E)),
+                    ),
+                  ],
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 20, color: Color(0xFFFFFFFF)),
+              ),
+            ),
+            if (side == _activeBook) const Icon(Icons.check, color: lime, semanticLabel: 'on the board'),
+          ],
+        ),
+      ),
+    );
+  }
 
   List<Widget> _bookItems() => [
     ..._subPageHeader('Books'),
