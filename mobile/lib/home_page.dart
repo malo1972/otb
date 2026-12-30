@@ -1458,13 +1458,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// In the note box's place while the books are synced before they open
   /// (at startup, or by hand); the circle turns below it.
   Widget _syncBox(_NoteSize size) => Container(
-    height: size.box,
-    margin: EdgeInsets.fromLTRB(8, size.above, 8, size.below),
+    height: size.room,
     alignment: Alignment.topLeft, // and as wide as the screen
-    padding: EdgeInsets.symmetric(horizontal: 12, vertical: size.padding),
-    decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(12)),
+    padding: EdgeInsets.fromLTRB(_noteLeft, size.above, _noteRight, size.below),
+    color: _mode.color.withValues(alpha: 0.10),
     child: Text('Syncing books…', maxLines: 1, style: _noteStyle(size.font)),
   );
+
+  /// The note box is as wide as the board; its text starts one pixel from the
+  /// board's left edge and leaves room for the scroll bar on the right.
+  double get _noteLeft => 1 / MediaQuery.devicePixelRatioOf(context);
+  static const _noteRight = 8.0;
 
   TextStyle _noteStyle(double font) =>
       Theme.of(context).textTheme.bodyLarge!.merge(TextStyle(fontSize: font, height: 1.3));
@@ -1474,25 +1478,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// Where even that is too high (very large system text, short screens), as
   /// many lines of the normal type as there is room for.
   _NoteSize _noteSize(double room) {
-    // as drawn, with the system's text size
-    double line(double font) {
+    final scaler = MediaQuery.textScalerOf(context);
+    // as drawn, with the system's text size: a line's height and its baseline
+    (double, double) line(double font) {
       final painter = TextPainter(
         text: TextSpan(text: 'x', style: _noteStyle(font)),
         textDirection: TextDirection.ltr,
-        textScaler: MediaQuery.textScalerOf(context),
+        textScaler: scaler,
       )..layout();
-      final height = painter.height;
+      final result = (painter.height, painter.computeDistanceToActualBaseline(TextBaseline.alphabetic));
       painter.dispose();
-      return height;
+      return result;
+    }
+
+    _NoteSize size(double font, int lines, (double, double) line) {
+      final (height, baseline) = line;
+      final overCapitals = baseline - scaler.scale(font) * 0.711; // Roboto's capitals
+      return _NoteSize(
+        font: font,
+        lines: lines,
+        text: lines * height,
+        room: room,
+        // the book strip's margin above its window counts as room below the text
+        lower: (BookStrip.margin + height - baseline - overCapitals) / 2,
+      );
     }
 
     for (var font = _noteFont; font >= _smallestNoteFont; font--) {
-      final text = 3 * line(font);
-      if (text + 3 <= room) return _NoteSize(font: font, lines: 3, text: text, room: room);
+      final one = line(font);
+      if (3 * one.$1 + 3 <= room) return size(font, 3, one);
     }
     final one = line(_noteFont);
-    final lines = (room / one).floor().clamp(1, 2);
-    return _NoteSize(font: _noteFont, lines: lines, text: lines * one, room: room);
+    return size(_noteFont, (room / one.$1).floor().clamp(1, 2), one);
   }
 
   /// The box below the board, three lines high if there is room for them
@@ -1505,75 +1522,68 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final opening = _openingName;
     // an empty note takes no line, or a long opening alone would scroll
     final noNote = opening != null && _noteController.text.isEmpty && !_noteFocus.hasFocus;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(8, size.above, 8, size.below),
-      child: CompositedTransformTarget(
-        link: _noteLink,
-        // the whole box counts as the text field: scrolling it or a tap on
-        // the opening doesn't close the keyboard
-        child: TextFieldTapRegion(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _writeNote,
-            child: Container(
-              height: size.box,
-              width: double.infinity,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: _mode.color.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              foregroundDecoration: _noteFocus.hasFocus
-                  ? BoxDecoration(
-                      border: Border.all(color: _mode.color.withValues(alpha: 0.6)),
-                      borderRadius: BorderRadius.circular(12),
-                    )
-                  : null,
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: size.padding),
-                child: Scrollbar(
+    return CompositedTransformTarget(
+      link: _noteLink,
+      // the whole box counts as the text field: scrolling it or a tap on
+      // the opening doesn't close the keyboard
+      child: TextFieldTapRegion(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _writeNote,
+          child: Container(
+            height: size.room,
+            width: double.infinity,
+            decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10)),
+            // no lines at the sides: the text starts right there
+            foregroundDecoration: _noteFocus.hasFocus
+                ? BoxDecoration(
+                    border: Border.symmetric(horizontal: BorderSide(color: _mode.color.withValues(alpha: 0.6))),
+                  )
+                : null,
+            child: Padding(
+              padding: EdgeInsets.only(top: size.above, bottom: size.below),
+              child: Scrollbar(
+                controller: _noteScroll,
+                thumbVisibility: true, // shows that there is more to read
+                child: SingleChildScrollView(
                   controller: _noteScroll,
-                  thumbVisibility: true, // shows that there is more to read
-                  child: SingleChildScrollView(
-                    controller: _noteScroll,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (opening != null)
-                          Text.rich(
-                            TextSpan(
-                              text: opening.$2,
-                              children: [
-                                TextSpan(
-                                  text: '  (${opening.$1})',
-                                  style: TextStyle(color: theme.hintColor),
-                                ),
-                              ],
-                            ),
-                            style: style,
+                  padding: EdgeInsets.only(left: _noteLeft, right: _noteRight),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (opening != null)
+                        Text.rich(
+                          TextSpan(
+                            text: opening.$2,
+                            children: [
+                              TextSpan(
+                                text: '  (${opening.$1})',
+                                style: TextStyle(color: theme.hintColor),
+                              ),
+                            ],
                           ),
-                        SizedBox(
-                          key: _noteFieldKey, // the same field with and without an opening above it
-                          height: noNote ? 0 : null,
-                          child: TextField(
-                            controller: _noteController,
-                            focusNode: _noteFocus,
-                            readOnly: !_noteReady,
-                            maxLines: null, // as many as it needs: the box scrolls
-                            scrollPhysics: const NeverScrollableScrollPhysics(),
-                            scrollPadding: EdgeInsets.zero, // the line with the cursor, no more: the box is low
-                            keyboardType: TextInputType.multiline,
-                            textCapitalization: TextCapitalization.sentences,
-                            onChanged: _noteEdited,
-                            onTapOutside: (_) => _noteFocus.unfocus(),
-                            style: style,
-                            // no hint text: an empty note stays empty
-                            decoration: const InputDecoration.collapsed(hintText: null),
-                          ),
+                          style: style,
                         ),
-                      ],
-                    ),
+                      SizedBox(
+                        key: _noteFieldKey, // the same field with and without an opening above it
+                        height: noNote ? 0 : null,
+                        child: TextField(
+                          controller: _noteController,
+                          focusNode: _noteFocus,
+                          readOnly: !_noteReady,
+                          maxLines: null, // as many as it needs: the box scrolls
+                          scrollPhysics: const NeverScrollableScrollPhysics(),
+                          scrollPadding: EdgeInsets.zero, // the line with the cursor, no more: the box is low
+                          keyboardType: TextInputType.multiline,
+                          textCapitalization: TextCapitalization.sentences,
+                          onChanged: _noteEdited,
+                          onTapOutside: (_) => _noteFocus.unfocus(),
+                          style: style,
+                          // no hint text: an empty note stays empty
+                          decoration: const InputDecoration.collapsed(hintText: null),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1611,7 +1621,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       showWhenUnlinked: false,
       targetAnchor: Alignment.topRight,
       followerAnchor: Alignment.bottomRight,
-      offset: const Offset(8, 16), // the circle's lower part over the box, its right edge on the box's
+      offset: const Offset(0, 16), // the circle's lower part over the box
       child: ListenableBuilder(
         listenable: Listenable.merge([_noteFocus, _noteController]),
         builder: (context, _) {
@@ -3151,7 +3161,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // for more lines
     final writing = note.lines == 1 && _noteFocus.hasFocus;
     if (writing) note = _noteSize(noteRoom + layout.strip);
-    final height = layout.rows - (writing ? layout.strip : 0) + note.height + board;
+    final height = layout.rows - (writing ? layout.strip : 0) + note.room + board;
     final tooLow = height > constraints.maxHeight;
     final content = Center(
       child: SizedBox(
@@ -3479,23 +3489,29 @@ class _Layout {
       [roomy, regular].firstWhere((l) => l.rows + l.gap + noteTwoLines <= room, orElse: () => compact);
 }
 
-/// The note box: whole lines of [text] height, and how the rest of the
-/// [room] between the board and the book strip is shared out around them.
+/// The note box: it fills the [room] between the board and the book strip,
+/// with whole lines of [text] height. Seen from the letters, not the lines,
+/// the text is as far from the board as from the window of the book strip:
+/// [lower] is how much lower than the middle of the room that is.
 class _NoteSize {
-  const _NoteSize({required this.font, required this.lines, required this.text, required this.room});
+  const _NoteSize({
+    required this.font,
+    required this.lines,
+    required this.text,
+    required this.room,
+    required this.lower,
+  });
 
   final double font;
   final int lines;
   final double text;
   final double room;
+  final double lower;
 
   double get _rest => math.max(room - text - 1, 0); // 1: rounding must not make the text scroll
 
-  double get padding => math.min(_rest / 4, 8);
-  double get above => math.min(_rest / 4, 6);
-  double get below => math.min(_rest / 4, 2);
-  double get box => text + 1 + 2 * padding;
-  double get height => above + box + below;
+  double get above => (_rest / 2 + lower).clamp(0, _rest);
+  double get below => _rest - above;
 }
 
 /// The open book's side: a white or a black book, outlined in grey so the

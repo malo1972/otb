@@ -55,8 +55,9 @@ class BookStrip extends StatefulWidget {
   /// The moves are the user's: a bar under each shows how well they know it.
   final bool showMastery;
 
-  /// The window's frame: the strip's height less a margin above and below.
-  double get frameHeight => height - 16;
+  /// The window's frame: the strip's height less a [margin] above and below.
+  double get frameHeight => height - 2 * margin;
+  static const margin = 8.0;
 
   @override
   State<BookStrip> createState() => _BookStripState();
