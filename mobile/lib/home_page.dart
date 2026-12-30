@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:math' as math;
 
 import 'package:chessground/chessground.dart';
 import 'package:dartchess/dartchess.dart';
@@ -126,6 +127,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// The note box's text size, the same in every layout.
   static const _noteFont = 16.0;
+  static const _smallestNoteFont = 13.0;
   // plies of the line after which the position is reached by several move
   // orders of the book
   Set<int> _transpositionPlies = {};
@@ -1455,37 +1457,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// In the note box's place while the books are synced before they open
   /// (at startup, or by hand); the circle turns below it.
-  Widget _syncBox({required bool oneLine}) => Container(
-    height: (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8, // less the margin around it
-    margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+  Widget _syncBox(_NoteSize size) => Container(
+    height: size.box,
+    margin: EdgeInsets.fromLTRB(8, size.above, 8, size.below),
     alignment: Alignment.topLeft, // and as wide as the screen
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    padding: EdgeInsets.symmetric(horizontal: 12, vertical: size.padding),
     decoration: BoxDecoration(color: _mode.color.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(12)),
-    child: Text(
-      'Syncing books…',
-      maxLines: 1,
-      style: Theme.of(context).textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3)),
-    ),
+    child: Text('Syncing books…', maxLines: 1, style: _noteStyle(size.font)),
   );
 
-  /// The box below the board, two lines high (on short screens one line
-  /// until tapped: [oneLine]): the opening (name, ECO code in brackets) and
+  TextStyle _noteStyle(double font) =>
+      Theme.of(context).textTheme.bodyLarge!.merge(TextStyle(fontSize: font, height: 1.3));
+
+  /// The size of the note box, given the [room] between the board and the
+  /// book strip: three lines, in a smaller type if they don't fit otherwise.
+  /// Where even that is too high (very large system text, short screens), as
+  /// many lines of the normal type as there is room for.
+  _NoteSize _noteSize(double room) {
+    // as drawn, with the system's text size
+    double line(double font) {
+      final painter = TextPainter(
+        text: TextSpan(text: 'x', style: _noteStyle(font)),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final height = painter.height;
+      painter.dispose();
+      return height;
+    }
+
+    for (var font = _noteFont; font >= _smallestNoteFont; font--) {
+      final text = 3 * line(font);
+      if (text + 3 <= room) return _NoteSize(font: font, lines: 3, text: text, room: room);
+    }
+    final one = line(_noteFont);
+    final lines = (room / one).floor().clamp(1, 2);
+    return _NoteSize(font: _noteFont, lines: lines, text: lines * one, room: room);
+  }
+
+  /// The box below the board, three lines high if there is room for them
+  /// (see [_noteSize]): the opening (name, ECO code in brackets) and
   /// below it, on a new line, the position's note. More text scrolls, with a
   /// bar at the side. A tap anywhere in it writes the note, in every mode.
-  Widget _noteBox({bool oneLine = false}) {
+  Widget _noteBox(_NoteSize size) {
     final theme = Theme.of(context);
-    final style = theme.textTheme.bodyLarge!.merge(const TextStyle(fontSize: _noteFont, height: 1.3));
-    final height = (oneLine ? _Layout.noteOneLine : _Layout.noteTwoLines) - 8; // less the margin around it
-    // the lines stay whole with larger system text: it takes from the room around them
-    final text =
-        MediaQuery.textScalerOf(context).scale(_noteFont) * 1.3 * (oneLine ? 1 : 2) +
-        3; // 3: line heights are rounded up
-    final padding = EdgeInsets.symmetric(horizontal: 12, vertical: ((height - text) / 2).clamp(0.0, 8.0));
+    final style = _noteStyle(size.font);
     final opening = _openingName;
     // an empty note takes no line, or a long opening alone would scroll
     final noNote = opening != null && _noteController.text.isEmpty && !_noteFocus.hasFocus;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+      padding: EdgeInsets.fromLTRB(8, size.above, 8, size.below),
       child: CompositedTransformTarget(
         link: _noteLink,
         // the whole box counts as the text field: scrolling it or a tap on
@@ -1495,7 +1516,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             behavior: HitTestBehavior.opaque,
             onTap: _writeNote,
             child: Container(
-              height: height,
+              height: size.box,
               width: double.infinity,
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
@@ -1509,13 +1530,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     )
                   : null,
               child: Padding(
-                padding: EdgeInsets.symmetric(vertical: padding.top),
+                padding: EdgeInsets.symmetric(vertical: size.padding),
                 child: Scrollbar(
                   controller: _noteScroll,
                   thumbVisibility: true, // shows that there is more to read
                   child: SingleChildScrollView(
                     controller: _noteScroll,
-                    padding: EdgeInsets.symmetric(horizontal: padding.left),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -3107,23 +3128,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   /// The sizes of the screen in use, chosen by [_adaptive].
   _Layout _layout = _Layout.regular;
+  double? _room; // the height beside the board, without the keyboard
 
   /// The screen, fitted to the room there is. The board always takes the
   /// full width and the two rows of buttons keep their size (48 dp): the
-  /// rows between them give way (roomy, regular, compact, short). Only when even
-  /// the short rows don't fit (split screen, very large display size) does
+  /// rows between them give way (roomy, regular, compact). Only when even
+  /// the compact rows don't fit (split screen, very large display size) does
   /// the whole screen scroll.
   Widget _adaptive(BoxConstraints constraints) {
     final width = constraints.maxWidth.clamp(0.0, _maxContentWidth);
     final board = width;
     // The keyboard of the note box takes room only for a while: the sizes
     // stay, and the screen scrolls the note box into view instead.
-    if (View.of(context).viewInsets.bottom == 0) _layout = _Layout.fit(constraints.maxHeight - board);
+    if (_room == null || View.of(context).viewInsets.bottom == 0) {
+      _room = constraints.maxHeight - board;
+      _layout = _Layout.fit(_room!);
+    }
     final layout = _layout;
+    final noteRoom = math.max(_room! - layout.rows, _Layout.noteOneLine);
+    var note = _noteSize(noteRoom);
     // short screens: while the note box is in use the book strip makes room
-    // for its second line
-    final writing = layout.oneLineNote && _noteFocus.hasFocus;
-    final height = layout.height(writing: writing) + board;
+    // for more lines
+    final writing = note.lines == 1 && _noteFocus.hasFocus;
+    if (writing) note = _noteSize(noteRoom + layout.strip);
+    final height = layout.rows - (writing ? layout.strip : 0) + note.height + board;
     final tooLow = height > constraints.maxHeight;
     final content = Center(
       child: SizedBox(
@@ -3154,16 +3182,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         onTranspositions: _showTranspositionsAt,
                       ),
                       KeyedSubtree(key: _boardKey, child: _boardWithCoordinates(board)),
-                      // the transposition area starts right below the board
-                      SizedBox(height: _transpositions == null && !writing ? layout.gap : 0),
+                      // the transposition area starts right below the board; else
                       // right below the board the note box (view mode: the
                       // opening and the note), the book moves right above
                       // the buttons, the room left over between them
                       if (_transpositions == null) ...[
                         if (_startSync || _opening && _syncState == _SyncState.syncing)
-                          _syncBox(oneLine: layout.oneLineNote)
+                          _syncBox(note)
                         else if (_activeBook != null && !_opening)
-                          _noteBox(oneLine: layout.oneLineNote && !writing),
+                          _noteBox(note),
                         const Spacer(),
                       ],
                       if (_transpositions != null)
@@ -3404,8 +3431,8 @@ enum _Feedback { complete, joined, again, otherMove, roundDone, noMoves }
 
 /// The sizes of the rows around the board. The board is always as wide as
 /// the screen and the buttons keep their size; the rows between them come
-/// in four sizes, the roomiest that fits is used, and what is left over
-/// goes below the board and above the buttons.
+/// in three sizes, the roomiest that fits is used, and what is left over
+/// goes to the note box below the board ([_NoteSize]).
 class _Layout {
   const _Layout({
     required this.status,
@@ -3414,16 +3441,14 @@ class _Layout {
     required this.gap,
     required this.strip,
     required this.stripFont,
-    this.oneLineNote = false,
   });
 
   final double status; // status line
   final double notation; // notation line above the board
   final double notationFont;
-  final double gap; // between the board and the book strip
+  final double gap; // more room for the note box
   final double strip; // book strip
   final double stripFont;
-  final bool oneLineNote; // the note box shows one line until tapped
 
   /// A row of buttons: a 48 dp button and its margins.
   static const button = 56.0;
@@ -3432,15 +3457,13 @@ class _Layout {
   /// The two rows of buttons and their padding.
   static const buttons = 2 * button + 8;
 
-  /// The note box with its padding: two lines of [_HomePageState._noteFont],
-  /// or one.
+  /// The least room for the note box: with two lines, and on short screens
+  /// (e.g. 360 dp wide phones with three-button navigation) with one.
   static const noteTwoLines = 66.0;
   static const noteOneLine = 46.0;
 
-  /// The height of everything but the board; [writing]: the note box in
-  /// use on a short screen, with two lines and no book strip.
-  double height({bool writing = false}) =>
-      status + notation + buttons + (writing ? noteTwoLines : gap + strip + (oneLineNote ? noteOneLine : noteTwoLines));
+  /// The height of everything but the board and the note box.
+  double get rows => status + notation + buttons + strip;
 
   /// Tall phones (e.g. 20:9 ones with gesture navigation).
   static const roomy = _Layout(status: 56, notation: 72, notationFont: 28, gap: 12, strip: 72, stripFont: 28);
@@ -3451,21 +3474,28 @@ class _Layout {
   /// Lower screens: slim rows.
   static const compact = _Layout(status: 48, notation: 44, notationFont: 20, gap: 0, strip: 48, stripFont: 20);
 
-  /// Short screens (e.g. 360 dp wide phones with three-button navigation):
-  /// slim rows and the note box shows one line until tapped.
-  static const short = _Layout(
-    status: 48,
-    notation: 44,
-    notationFont: 20,
-    gap: 0,
-    strip: 48,
-    stripFont: 20,
-    oneLineNote: true,
-  );
-
   /// The roomiest layout whose rows fit [room], the height beside the board.
   static _Layout fit(double room) =>
-      [roomy, regular, compact].firstWhere((l) => l.height() <= room, orElse: () => short);
+      [roomy, regular].firstWhere((l) => l.rows + l.gap + noteTwoLines <= room, orElse: () => compact);
+}
+
+/// The note box: whole lines of [text] height, and how the rest of the
+/// [room] between the board and the book strip is shared out around them.
+class _NoteSize {
+  const _NoteSize({required this.font, required this.lines, required this.text, required this.room});
+
+  final double font;
+  final int lines;
+  final double text;
+  final double room;
+
+  double get _rest => math.max(room - text - 1, 0); // 1: rounding must not make the text scroll
+
+  double get padding => math.min(_rest / 4, 8);
+  double get above => math.min(_rest / 4, 6);
+  double get below => math.min(_rest / 4, 2);
+  double get box => text + 1 + 2 * padding;
+  double get height => above + box + below;
 }
 
 /// The open book's side: a white or a black book, outlined in grey so the
