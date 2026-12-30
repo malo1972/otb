@@ -111,7 +111,6 @@ from PyQt6.QtGui import (
     QPolygonF,
     QRadialGradient,
     QShortcut,
-    QTransform,
     QImage,
 )
 from PyQt6.QtSvg import QSvgRenderer
@@ -251,74 +250,22 @@ def _build_dual_icon(draw_fn, size: int, color: QColor | None) -> QIcon:
     return icon
 
 
-def _draw_step_back_pixmap(size: int, color: QColor) -> QPixmap:
-    """A single triangle pointing left -- a play button rotated 180
-    degrees -- for 'step back one move'."""
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(color)
-
-    margin = size * 0.18
-    painter.drawPolygon(QPolygonF([
-        QPointF(size - margin, margin),
-        QPointF(size - margin, size - margin),
-        QPointF(margin, size / 2),
-    ]))
-
-    painter.end()
-    return pixmap
-
-
-def _make_step_back_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
-    return _build_dual_icon(_draw_step_back_pixmap, size, color)
-
-
-def _draw_skip_start_pixmap(size: int, color: QColor) -> QPixmap:
-    """A vertical bar plus a left-pointing triangle -- 'skip to start' --
-    hand-drawn like the other nav icons so all three share the exact same
-    color, rather than mixing in the OS-native icon's own shade."""
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(color)
-
-    margin = size * 0.16
-    bar_width = size * 0.14
-    painter.drawRect(QRectF(margin, margin, bar_width, size - 2 * margin))
-    tri_left = margin + bar_width + size * 0.08
-    painter.drawPolygon(QPolygonF([
-        QPointF(size - margin, margin),
-        QPointF(size - margin, size - margin),
-        QPointF(tri_left, size / 2),
-    ]))
-
-    painter.end()
-    return pixmap
-
-
-def _make_skip_start_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
-    return _build_dual_icon(_draw_skip_start_pixmap, size, color)
-
-
-def _mirrored(draw_fn):
-    """Horizontally mirrored variant of a nav pixmap draw function, so the
-    forward icons are exact mirror images of the back ones."""
+def _make_nav_icon(name: str) -> QIcon:
+    """An ICON_PATHS arrow for the buttons below the board. The arrows fill
+    only half of their 24 x 24 box: enlarged, so they are as easy to see as
+    in the Android app without a larger button."""
     def draw(size: int, color: QColor) -> QPixmap:
-        return draw_fn(size, color).transformed(QTransform().scale(-1, 1))
-    return draw
-
-
-def _make_step_forward_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
-    return _build_dual_icon(_mirrored(_draw_step_back_pixmap), size, color)
-
-
-def _make_skip_end_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None) -> QIcon:
-    return _build_dual_icon(_mirrored(_draw_skip_start_pixmap), size, color)
+        ratio = 2  # sharp on HiDPI
+        pixmap = QPixmap(size * ratio, size * ratio)
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = size * 1.45
+        _paint_icon(painter, name, QRectF((size - box) / 2, (size - box) / 2, box, box), color)
+        painter.end()
+        return pixmap
+    return _build_dual_icon(draw, NAV_ICON_SIZE, NAV_BUTTON_ICON_COLOR)
 
 
 ENGINE_ICON_PNG_B64 = (
@@ -428,7 +375,8 @@ def _make_engine_icon(size: int = NAV_ICON_SIZE, color: QColor | None = None, fi
 # The symbols of the Android app, taken from Google's Material Icons and
 # Material Symbols (Apache License 2.0) as outlines in a 24 x 24 box, so that
 # no icon font has to be shipped: the modes (Train: the dumbbell "exercise"
-# Lichess shows for Practice), the book, the train mode's marks and hint.
+# Lichess shows for Practice), the book, the train mode's marks and hint, the
+# arrows of the buttons below the board.
 # View's eye and Build's double-ended wrench are drawn for OTB.
 ICON_PATHS = {
     "view": "M-1.24,11.50 C2.80,6.67 7.37,4.00 12.00,4.00 C16.63,4.00 21.20,6.67 25.24,11.50 C21.20,16.33 16.63,19.00 12.00,19.00 C7.37,19.00 2.80,16.33 -1.24,11.50 M0.78,11.50 C3.04,13.89 5.52,15.61 8.22,16.65 C6.58,15.45 5.61,13.53 5.61,11.50 C5.61,9.47 6.58,7.55 8.22,6.35 C5.52,7.39 3.04,9.11 0.78,11.50 M23.22,11.50 C20.96,9.11 18.48,7.39 15.78,6.35 C17.42,7.55 18.39,9.47 18.39,11.50 C18.39,13.53 17.42,15.45 15.78,16.65 C18.48,15.61 20.96,13.89 23.22,11.50 M16.83,11.50 C16.83,8.83 14.67,6.67 12.00,6.67 C9.33,6.67 7.17,8.83 7.17,11.50 C7.17,14.17 9.33,16.33 12.00,16.33 C14.67,16.33 16.83,14.17 16.83,11.50 M11.48,8.88 C12.69,8.63 13.92,9.26 14.43,10.39 C14.95,11.51 14.62,12.85 13.64,13.61 C12.66,14.37 11.29,14.36 10.32,13.58 C9.36,12.80 9.05,11.46 9.59,10.35 C9.82,10.75 10.27,10.98 10.74,10.94 C11.21,10.90 11.61,10.59 11.77,10.14 C11.92,9.70 11.81,9.21 11.48,8.88",
@@ -443,6 +391,10 @@ ICON_PATHS = {
     "check": "M9.00,16.17 L4.83,12.00 L3.42,13.41 L9.00,18.98 L21.00,6.98 L19.59,5.58 L9.00,16.17",
     "cross": "M18.98,6.42 L17.58,5.02 L12.00,10.59 L6.42,5.02 L5.02,6.42 L10.59,12.00 L5.02,17.58 L6.42,18.98 L12.00,13.41 L17.58,18.98 L18.98,17.58 L13.41,12.00 L18.98,6.42",
     "hint": "M11.06,12.84 C11.86,11.44 13.31,10.64 14.20,9.42 C15.09,8.11 14.58,5.72 12.00,5.72 C10.31,5.72 9.47,6.98 9.14,8.06 L6.56,6.94 C7.27,4.83 9.19,3.00 12.00,3.00 C14.34,3.00 15.94,4.08 16.78,5.39 C17.48,6.56 17.86,8.72 16.78,10.31 C15.61,12.09 14.44,12.61 13.83,13.78 C13.59,14.20 13.50,14.53 13.50,15.98 L10.59,15.98 C10.59,15.23 10.45,13.97 11.06,12.84 M14.02,20.02 C14.02,21.09 13.08,21.98 12.00,21.98 C10.92,21.98 9.98,21.09 9.98,20.02 C9.98,18.89 10.92,18.00 12.00,18.00 C13.08,18.00 14.02,18.89 14.02,20.02",
+    "first_page": "M18.42,16.59 L13.83,12.00 L18.42,7.41 L17.02,6.00 L11.02,12.00 L17.02,18.00 L18.42,16.59 M6.00,6.00 L8.02,6.00 L8.02,18.00 L6.00,18.00 L6.00,6.00",
+    "chevron_left": "M15.42,7.41 L14.02,6.00 L8.02,12.00 L14.02,18.00 L15.42,16.59 L10.83,12.00 L15.42,7.41",
+    "chevron_right": "M9.98,6.00 L8.58,7.41 L13.17,12.00 L8.58,16.59 L9.98,18.00 L15.98,12.00 L9.98,6.00",
+    "last_page": "M5.58,7.41 L10.17,12.00 L5.58,16.59 L6.98,18.00 L12.98,12.00 L6.98,6.00 L5.58,7.41 M15.98,6.00 L18.00,6.00 L18.00,18.00 L15.98,18.00 L15.98,6.00",
     "star": "M12,17.27 L18.18,21 L16.54,13.97 L22,9.24 L14.81,8.63 L12,2 L9.19,8.63 L2,9.24 L7.46,13.97 L5.82,21 L12,17.27",
 }
 _icon_path_cache: dict[str, QPainterPath] = {}
@@ -3352,22 +3304,22 @@ class MainWindow(QMainWindow):
         self.line_table.customContextMenuRequested.connect(self._on_line_context_menu)
 
         self.btn_start = FlatButton()
-        self.btn_start.setIcon(_make_skip_start_icon(color=NAV_BUTTON_ICON_COLOR))
+        self.btn_start.setIcon(_make_nav_icon("first_page"))
         self.btn_start.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_start.setToolTip("Go to start (Home)")
 
         self.btn_back = FlatButton()
-        self.btn_back.setIcon(_make_step_back_icon(color=NAV_BUTTON_ICON_COLOR))
+        self.btn_back.setIcon(_make_nav_icon("chevron_left"))
         self.btn_back.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_back.setToolTip("Step back (←)")
 
         self.btn_forward = FlatButton()
-        self.btn_forward.setIcon(_make_step_forward_icon(color=NAV_BUTTON_ICON_COLOR))
+        self.btn_forward.setIcon(_make_nav_icon("chevron_right"))
         self.btn_forward.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_forward.setToolTip("Step forward (→)")
 
         self.btn_end = FlatButton()
-        self.btn_end.setIcon(_make_skip_end_icon(color=NAV_BUTTON_ICON_COLOR))
+        self.btn_end.setIcon(_make_nav_icon("last_page"))
         self.btn_end.setIconSize(QSize(NAV_ICON_SIZE, NAV_ICON_SIZE))
         self.btn_end.setToolTip("Go to end (End)")
 
