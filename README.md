@@ -43,7 +43,7 @@ Left-click a transposed line or use the cursor up/down keys to load it to the ed
 
 **<ins>Keyboard</ins>** (desktop): <kbd>V</kbd> view mode, <kbd>B</kbd> build mode, <kbd>T</kbd> train mode, <kbd>S</kbd> Stars mode, <kbd>F</kbd> flip the board, <kbd>E</kbd> engine on/off, <kbd>H</kbd> hint in train mode, <kbd>&larr;</kbd> <kbd>&rarr;</kbd> one move back or forward, <kbd>Home</kbd> <kbd>End</kbd> to the start or end of the line. Click into the note box to write a note: the keys then go to the note until you click anywhere else or press <kbd>Esc</kbd>.
 
-**<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it.
+**<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it. In the Android app, the play button plays the current line from the position on the board and turns into a pause button; at the end of the line, it plays the line again from the beginning.
 
 **<ins>Drawing</ins>**: Draw arrows and mark squares with right mousebutton. It  disappears when you leave the position and is not saved.
 

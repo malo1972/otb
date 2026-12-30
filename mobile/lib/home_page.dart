@@ -475,26 +475,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // --- autoplay --------------------------------------------------------
 
-  /// Replays the whole current line from the starting position to its end,
-  /// without arrows; the engine waits until the replay ends.
+  /// Plays the current line from the position on the board to its end; at
+  /// the end already: all of it, from the starting position. Without arrows;
+  /// the engine waits until the replay stops.
   void _playLine() {
     if (_line.isEmpty) return;
     _engine?.stop();
-    _autoplay = Timer.periodic(settings.autoplaySpeed.autoplay, (timer) {
-      if (_ply >= _line.length) {
-        _stopAutoplay();
-      } else {
-        _goTo(_ply + 1);
-      }
-    });
-    _goTo(0);
+    _autoplay = Timer.periodic(settings.autoplaySpeed.autoplay, (_) => _autoplayStep());
+    if (_ply >= _line.length) {
+      _goTo(0);
+    } else {
+      _autoplayStep();
+    }
   }
 
-  /// When a touch last stopped autoplay: that touch must not start it again
+  void _autoplayStep() {
+    if (_ply < _line.length) _goTo(_ply + 1);
+    if (_ply >= _line.length) _stopAutoplay();
+  }
+
+  /// When the last touch stopped autoplay (else null): it must not start it again
   /// if it lands on the play button.
   DateTime? _touchStoppedAutoplay;
 
-  /// The play button: plays the current line, or stops playing it.
+  /// The play button: plays the current line, or pauses it.
   void _togglePlayLine() {
     final stopped = _touchStoppedAutoplay;
     if (stopped != null && DateTime.now().difference(stopped) < const Duration(seconds: 1)) {
@@ -3058,10 +3062,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: Listener(
             // any touch stops autoplay
             onPointerDown: (_) {
-              if (_autoplay != null) {
-                _stopAutoplay();
-                _touchStoppedAutoplay = DateTime.now();
-              }
+              _touchStoppedAutoplay = _autoplay != null ? DateTime.now() : null;
+              _stopAutoplay();
             },
             child: LayoutBuilder(builder: (context, constraints) => _adaptive(constraints)),
           ),
@@ -3346,8 +3348,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 )
               else
                 button(
-                  Glow(on: _autoplay != null, child: Icon(_autoplay != null ? Icons.stop : Icons.play_arrow)),
-                  _autoplay != null ? 'Stop' : 'Play Current Line',
+                  Glow(on: _autoplay != null, child: Icon(_autoplay != null ? Icons.pause : Icons.play_arrow)),
+                  _autoplay != null ? 'Pause' : 'Play Current Line',
                   _line.isEmpty ? null : _togglePlayLine,
                   color: _autoplay != null ? lime : null,
                 ),
