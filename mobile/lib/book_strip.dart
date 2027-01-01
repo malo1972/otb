@@ -10,6 +10,12 @@
 // middle and is only as wide as the move in it; the moves sit close
 // together, so as many as possible are in view. After a swipe the strip
 // settles with the nearest move in the window.
+//
+// In front of the first move is one empty slot: the moves can be slid one
+// step to the right, then the window is empty and the board shows no book
+// arrow. A dashed frame with a crossed-out arrow marks it.
+
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -42,11 +48,15 @@ class BookStrip extends StatefulWidget {
     this.height = stripHeight,
     this.fontSize = stripFontSize,
     this.showMastery = false,
+    this.emptySlot = false,
+    this.onPeek,
   });
 
   /// Most weighted first; the first one starts in the window.
   final List<BookMove> moves;
-  final void Function(int index) onSelected;
+
+  /// The move that came into the window; null: the empty slot.
+  final void Function(int? index) onSelected;
   final void Function(BookMove move) onPlay;
   final void Function(BookMove move)? onLongPress;
   final double height;
@@ -54,6 +64,13 @@ class BookStrip extends StatefulWidget {
 
   /// The moves are the user's: a bar under each shows how well they know it.
   final bool showMastery;
+
+  /// Whether there is an empty slot in front of the first move.
+  final bool emptySlot;
+
+  /// If given: once shown, the strip moves a little towards the empty slot and
+  /// back, to show that it can be slid there, and calls this.
+  final VoidCallback? onPeek;
 
   /// The window's frame: the strip's height less a [margin] above and below.
   double get frameHeight => height - 2 * margin;
@@ -68,7 +85,11 @@ class _BookStripState extends State<BookStrip> {
   final _rowKey = GlobalKey();
   final List<GlobalKey> _moveKeys = [];
 
-  int _current = 0; // the move in the window
+  static const _empty = -1; // the empty slot, as a move's index
+
+  final _emptyKey = GlobalKey();
+  bool _emptyInReach = true; // see _onScroll
+  int _current = 0; // the move in the window, or _empty
   Rect? _window; // its text's box in the row, widened by the frame margin
   bool _settling = false;
 
@@ -76,6 +97,7 @@ class _BookStripState extends State<BookStrip> {
   void initState() {
     super.initState();
     _afterLayout(center: true);
+    if (widget.onPeek != null && widget.emptySlot) _peek();
   }
 
   @override
@@ -83,7 +105,8 @@ class _BookStripState extends State<BookStrip> {
     super.didUpdateWidget(old);
     // new moves (e.g. after a weight was changed): back to the first, as the
     // board's arrow is; other rebuilds (engine updates) must not disturb a swipe
-    final changed = !identical(old.moves, widget.moves);
+    // (the empty slot coming or going moves them all)
+    final changed = !identical(old.moves, widget.moves) || old.emptySlot != widget.emptySlot;
     if (changed || _current >= widget.moves.length) _current = 0;
     _afterLayout(center: changed);
   }
@@ -97,7 +120,7 @@ class _BookStripState extends State<BookStrip> {
   /// The box of move [i]'s text in the row, widened by the frame margin.
   Rect? _rectOf(int i) {
     if (i >= _moveKeys.length) return null;
-    final text = _moveKeys[i].currentContext?.findRenderObject() as RenderBox?;
+    final text = (i == _empty ? _emptyKey : _moveKeys[i]).currentContext?.findRenderObject() as RenderBox?;
     final row = _rowKey.currentContext?.findRenderObject() as RenderBox?;
     if (text == null || row == null || !text.hasSize) return null;
     final box = text.localToGlobal(Offset.zero, ancestor: row) & text.size;
@@ -117,12 +140,32 @@ class _BookStripState extends State<BookStrip> {
     });
   }
 
+  /// Slides a little to the right, short of the middle between the slots; the
+  /// end of the slide puts the move back into the window (see _onScroll).
+  Future<void> _peek() async {
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted || !_scroll.hasClients || _current != 0 || _scroll.position.isScrollingNotifier.value) return;
+    final empty = _rectOf(_empty);
+    final first = _rectOf(0);
+    if (empty == null || first == null) return;
+    final target = first.center.dx - (first.center.dx - empty.center.dx) * 0.45;
+    widget.onPeek?.call();
+    await _scroll.animateTo(target, duration: const Duration(milliseconds: 350), curve: Curves.easeInOut);
+  }
+
+  void _slideTo(int i) {
+    final rect = _rectOf(i);
+    if (rect == null) return;
+    _emptyInReach = true;
+    _scroll.animateTo(rect.center.dx, duration: _settle, curve: Curves.easeOut);
+  }
+
   /// The move nearest to the middle of the strip. The row is padded by half
   /// the strip on both sides, so the middle is at the scroll offset.
   int _nearest() {
     var best = _current;
     var bestDistance = double.infinity;
-    for (var i = 0; i < widget.moves.length; i++) {
+    for (var i = widget.emptySlot && _emptyInReach ? _empty : 0; i < widget.moves.length; i++) {
       final rect = _rectOf(i);
       if (rect == null) continue;
       final distance = (rect.center.dx - _scroll.offset).abs();
@@ -135,11 +178,14 @@ class _BookStripState extends State<BookStrip> {
   }
 
   bool _onScroll(ScrollNotification notification) {
-    if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollStartNotification && notification.dragDetails != null) {
+      // a long swipe back to the first move must not end in the empty slot
+      _emptyInReach = _current <= 0;
+    } else if (notification is ScrollUpdateNotification) {
       final nearest = _nearest();
       if (nearest != _current) {
         setState(() => _current = nearest);
-        widget.onSelected(nearest);
+        widget.onSelected(nearest == _empty ? null : nearest);
         _afterLayout();
       }
     } else if (notification is ScrollEndNotification && !_settling) {
@@ -192,7 +238,8 @@ class _BookStripState extends State<BookStrip> {
           // it would lose its scroll position)
           IgnorePointer(
             child: CustomPaint(
-              painter: window != null && _current < widget.moves.length && widget.moves[_current].starred
+              painter:
+                  window != null && _current >= 0 && _current < widget.moves.length && widget.moves[_current].starred
                   ? _FrameGlow(lime)
                   : null,
               size: Size(window?.width ?? 0, widget.frameHeight),
@@ -211,6 +258,25 @@ class _BookStripState extends State<BookStrip> {
                   child: Row(
                     key: _rowKey,
                     children: [
+                      if (widget.emptySlot)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _slideTo(_empty),
+                          child: SizedBox(
+                            height: widget.height,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: _movePadding),
+                              child: Center(
+                                child: _EmptySlot(
+                                  key: _emptyKey,
+                                  fontSize: widget.fontSize,
+                                  height: widget.frameHeight,
+                                  current: _current == _empty,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       for (var i = 0; i < widget.moves.length; i++)
                         GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -259,6 +325,86 @@ class _BookStripState extends State<BookStrip> {
       ),
     );
   }
+}
+
+/// The empty slot: a dashed frame, the size of the window there, with a
+/// crossed-out arrow. In the window it is really empty.
+class _EmptySlot extends StatelessWidget {
+  const _EmptySlot({super.key, required this.fontSize, required this.height, required this.current});
+
+  final double fontSize;
+  final double height;
+  final bool current;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.textScalerOf(context).scale(fontSize);
+    return Semantics(
+      button: true,
+      label: 'Hide the book move arrow',
+      child: AnimatedOpacity(
+        opacity: current ? 0 : 1,
+        duration: _settle,
+        child: CustomPaint(
+          size: Size(size * 1.3, height),
+          painter: _EmptySlotPainter(Theme.of(context).hintColor, size * 0.75),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptySlotPainter extends CustomPainter {
+  const _EmptySlotPainter(this.color, this.symbol);
+
+  final Color color;
+  final double symbol; // the arrow's size
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    // the window's frame, a little smaller to keep off the first move
+    final frame = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: size.center(Offset.zero),
+            width: size.width + 2 * _frameMargin - 6,
+            height: size.height - 6,
+          ),
+          const Radius.circular(8),
+        ),
+      );
+    for (final metric in frame.computeMetrics()) {
+      final dashes = (metric.length / 8).round();
+      final step = metric.length / dashes;
+      for (var i = 0; i < dashes; i++) {
+        canvas.drawPath(metric.extractPath(i * step, (i + 0.5) * step), line);
+      }
+    }
+    // the arrow of Settings > Book Move Arrow, crossed out
+    line.strokeWidth = math.max(symbol / 9, 1.5);
+    final middle = size.center(Offset.zero);
+    final reach = symbol * 0.4;
+    final tip = middle + Offset(reach, -reach);
+    // (one path: see-through strokes of their own would be brighter where they cross)
+    final arrow = Path()
+      ..moveTo(middle.dx - reach, middle.dy + reach)
+      ..lineTo(tip.dx, tip.dy)
+      ..moveTo(tip.dx - reach * 1.1, tip.dy)
+      ..lineTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx, tip.dy + reach * 1.1)
+      ..moveTo(middle.dx - reach, middle.dy - reach)
+      ..lineTo(middle.dx + reach, middle.dy + reach);
+    canvas.drawPath(arrow, line);
+  }
+
+  @override
+  bool shouldRepaint(_EmptySlotPainter old) => old.color != color || old.symbol != symbol;
 }
 
 /// Marks a move that leads to a transposition: two arrows merging into one,

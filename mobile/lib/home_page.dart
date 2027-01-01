@@ -131,7 +131,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // plies of the line after which the position is reached by several move
   // orders of the book
   Set<int> _transpositionPlies = {};
-  int _selected = 0; // book move in the strip's window
+  int? _selected = 0; // book move in the strip's window; null: the empty slot, no arrow
+  bool _peeked = false; // the strip has shown its empty slot since the app started
   int _bookRequest = 0; // answers to older requests are dropped
 
   BookSide? _activeBook; // whose book is open
@@ -2850,7 +2851,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       title: const Text('Book Move Arrow'),
       subtitle: const Text('Arrow on the board for the selected book move'),
       value: settings.bookArrow,
-      onChanged: (v) => setState(() => settings.bookArrow = v),
+      onChanged: (v) => setState(() {
+        settings.bookArrow = v;
+        _selected = 0; // the strip goes back to its first move
+      }),
     ),
     ListTile(
       leading: const ImageIcon(AssetImage('assets/engine.png')),
@@ -2953,8 +2957,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       animationDuration: settings.animationSpeed.animation,
       enablePremoves: false,
     );
-    final selected = _selected < _bookMoves.length && !_trainMode && settings.bookArrow
-        ? _bookMoves[_selected].move
+    final index = _selected;
+    final selected = index != null && index < _bookMoves.length && !_trainMode && settings.bookArrow
+        ? _bookMoves[index].move
         : null;
     final engine = _engineOn ? _engineMoves : const <EngineMove>[];
     final scales = engineArrowScales(engine);
@@ -3334,11 +3339,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                           moves: _bookMoves,
                           onSelected: (i) {
+                            if (i == null) settings.emptySlotUsed = true;
                             setState(() => _selected = i);
-                            _loadOpening(next: _bookMoves[i].move);
+                            _loadOpening(next: i == null ? null : _bookMoves[i].move);
                           },
                           onPlay: (m) => _play(m.move),
                           onLongPress: _moveMenu,
+                          emptySlot: settings.bookArrow, // without the arrow there is nothing to hide
+                          onPeek: _peeked || settings.emptySlotUsed ? null : () => _peeked = true,
                           // the user's turn: how well they know each move
                           showMastery: _position.turn == _userSide,
                         ),

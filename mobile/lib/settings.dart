@@ -61,6 +61,10 @@ class Settings {
   bool get bookArrow => _prefs.getBool('book_arrow') ?? true;
   set bookArrow(bool v) => _prefs.setBool('book_arrow', v);
 
+  /// The book strip's empty slot was used once: no more hints at it.
+  bool get emptySlotUsed => _prefs.getBool('empty_slot_used') ?? false;
+  set emptySlotUsed(bool v) => _prefs.setBool('empty_slot_used', v);
+
   /// Settings > Engine: how many of the engine's moves get an arrow, and its
   /// seconds of thinking per position (otb.py: ENGINE_LINES, ENGINE_SECONDS).
   static const engineLinesChoices = [1, 2, 3];
