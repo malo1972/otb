@@ -13,9 +13,7 @@
 //
 // In front of the first move is one empty slot: the moves can be slid one
 // step to the right, then the window is empty and the board shows no book
-// arrow. A dashed frame with a crossed-out arrow marks it.
-
-import 'dart:math' as math;
+// arrow. A dashed frame marks it.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -32,6 +30,10 @@ const _frameMargin = 8.0;
 /// Space on each side of a move: just enough for the window's frame, so
 /// the moves sit close together.
 const _movePadding = _frameMargin + 1;
+
+/// Extra room between the empty slot and the first move: with the rest about
+/// 3.5 mm from frame to frame.
+const _emptyGap = 16.0;
 
 const _settle = Duration(milliseconds: 150);
 
@@ -88,7 +90,6 @@ class _BookStripState extends State<BookStrip> {
   static const _empty = -1; // the empty slot, as a move's index
 
   final _emptyKey = GlobalKey();
-  bool _emptyInReach = true; // see _onScroll
   int _current = 0; // the move in the window, or _empty
   Rect? _window; // its text's box in the row, widened by the frame margin
   bool _settling = false;
@@ -156,8 +157,17 @@ class _BookStripState extends State<BookStrip> {
   void _slideTo(int i) {
     final rect = _rectOf(i);
     if (rect == null) return;
-    _emptyInReach = true;
     _scroll.animateTo(rect.center.dx, duration: _settle, curve: Curves.easeOut);
+  }
+
+  /// Where a flick that would run out at [end] goes on to: past the first move
+  /// it always reaches the empty slot; null: it ends by itself.
+  double? _flickTarget(double end) {
+    if (!widget.emptySlot) return null;
+    final empty = _rectOf(_empty);
+    final first = _rectOf(0);
+    if (empty == null || first == null) return null;
+    return end > empty.center.dx && end < first.center.dx ? empty.center.dx : null;
   }
 
   /// The move nearest to the middle of the strip. The row is padded by half
@@ -165,7 +175,7 @@ class _BookStripState extends State<BookStrip> {
   int _nearest() {
     var best = _current;
     var bestDistance = double.infinity;
-    for (var i = widget.emptySlot && _emptyInReach ? _empty : 0; i < widget.moves.length; i++) {
+    for (var i = widget.emptySlot ? _empty : 0; i < widget.moves.length; i++) {
       final rect = _rectOf(i);
       if (rect == null) continue;
       final distance = (rect.center.dx - _scroll.offset).abs();
@@ -178,10 +188,7 @@ class _BookStripState extends State<BookStrip> {
   }
 
   bool _onScroll(ScrollNotification notification) {
-    if (notification is ScrollStartNotification && notification.dragDetails != null) {
-      // a long swipe back to the first move must not end in the empty slot
-      _emptyInReach = _current <= 0;
-    } else if (notification is ScrollUpdateNotification) {
+    if (notification is ScrollUpdateNotification) {
       final nearest = _nearest();
       if (nearest != _current) {
         setState(() => _current = nearest);
@@ -250,6 +257,7 @@ class _BookStripState extends State<BookStrip> {
               onNotification: _onScroll,
               child: SingleChildScrollView(
                 controller: _scroll,
+                physics: _StripPhysics(_flickTarget),
                 scrollDirection: Axis.horizontal,
                 // half the strip on both sides: the first and the last move
                 // can come into the window
@@ -265,7 +273,7 @@ class _BookStripState extends State<BookStrip> {
                           child: SizedBox(
                             height: widget.height,
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: _movePadding),
+                              padding: const EdgeInsets.only(left: _movePadding, right: _movePadding + _emptyGap),
                               child: Center(
                                 child: _EmptySlot(
                                   key: _emptyKey,
@@ -327,8 +335,30 @@ class _BookStripState extends State<BookStrip> {
   }
 }
 
-/// The empty slot: a dashed frame, the size of the window there, with a
-/// crossed-out arrow. In the window it is really empty.
+/// Lets a flick towards the empty slot arrive there instead of falling back to
+/// the first move.
+class _StripPhysics extends ClampingScrollPhysics {
+  const _StripPhysics(this.target, {super.parent});
+
+  final double? Function(double end) target;
+
+  static const _minFlick = 50.0; // logical pixels per second
+
+  @override
+  _StripPhysics applyTo(ScrollPhysics? ancestor) => _StripPhysics(target, parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(ScrollMetrics position, double velocity) {
+    final simulation = super.createBallisticSimulation(position, velocity);
+    if (simulation == null || velocity > -_minFlick) return simulation;
+    final to = target(simulation.x(double.infinity));
+    if (to == null) return simulation;
+    return ScrollSpringSimulation(spring, position.pixels, to, velocity, tolerance: toleranceFor(position));
+  }
+}
+
+/// The empty slot: a dashed frame, the size of the window there. In the window
+/// it is invisible.
 class _EmptySlot extends StatelessWidget {
   const _EmptySlot({super.key, required this.fontSize, required this.height, required this.current});
 
@@ -345,20 +375,16 @@ class _EmptySlot extends StatelessWidget {
       child: AnimatedOpacity(
         opacity: current ? 0 : 1,
         duration: _settle,
-        child: CustomPaint(
-          size: Size(size * 1.3, height),
-          painter: _EmptySlotPainter(Theme.of(context).hintColor, size * 0.75),
-        ),
+        child: CustomPaint(size: Size(size * 1.3, height), painter: _EmptySlotPainter(Theme.of(context).hintColor)),
       ),
     );
   }
 }
 
 class _EmptySlotPainter extends CustomPainter {
-  const _EmptySlotPainter(this.color, this.symbol);
+  const _EmptySlotPainter(this.color);
 
   final Color color;
-  final double symbol; // the arrow's size
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -386,25 +412,10 @@ class _EmptySlotPainter extends CustomPainter {
         canvas.drawPath(metric.extractPath(i * step, (i + 0.5) * step), line);
       }
     }
-    // the arrow of Settings > Book Move Arrow, crossed out
-    line.strokeWidth = math.max(symbol / 9, 1.5);
-    final middle = size.center(Offset.zero);
-    final reach = symbol * 0.4;
-    final tip = middle + Offset(reach, -reach);
-    // (one path: see-through strokes of their own would be brighter where they cross)
-    final arrow = Path()
-      ..moveTo(middle.dx - reach, middle.dy + reach)
-      ..lineTo(tip.dx, tip.dy)
-      ..moveTo(tip.dx - reach * 1.1, tip.dy)
-      ..lineTo(tip.dx, tip.dy)
-      ..lineTo(tip.dx, tip.dy + reach * 1.1)
-      ..moveTo(middle.dx - reach, middle.dy - reach)
-      ..lineTo(middle.dx + reach, middle.dy + reach);
-    canvas.drawPath(arrow, line);
   }
 
   @override
-  bool shouldRepaint(_EmptySlotPainter old) => old.color != color || old.symbol != symbol;
+  bool shouldRepaint(_EmptySlotPainter old) => old.color != color;
 }
 
 /// Marks a move that leads to a transposition: two arrows merging into one,
