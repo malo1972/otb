@@ -7,8 +7,9 @@
 // turn, a thin bar under each move shows its mastery (train mode).
 //
 // As in the notation line above the board, the window stands still in the
-// middle and is only as wide as the move in it; the moves sit close
-// together, so as many as possible are in view. When the finger is lifted,
+// middle and is only as wide as the move in it. Between two moves is the width
+// of a capital letter, and as much between the window and the moves next to it:
+// the window pushes them aside by its own margin. When the finger is lifted,
 // the strip never rests between two moves: a move whose first letter has
 // reached the window slides all the way in.
 //
@@ -27,14 +28,6 @@ const stripHeight = 72.0;
 
 /// Room between a move and the window's sides.
 const _frameMargin = 8.0;
-
-/// Space on each side of a move: just enough for the window's frame, so
-/// the moves sit close together.
-const _movePadding = _frameMargin + 1;
-
-/// Extra room between the empty slot and the first move: with the rest about
-/// 3.5 mm from frame to frame.
-const _emptyGap = 16.0;
 
 const _settle = Duration(milliseconds: 150);
 
@@ -98,6 +91,8 @@ class _BookStripState extends State<BookStrip> {
   bool _peeking = false;
   int _direction = 0; // of the last slide: 1 to later moves, -1 to earlier ones
   double _turn = 0; // the furthest offset reached in that direction
+  double _gap = 0; // the width of a capital letter: the room between two moves
+  final _shifts = ValueNotifier<List<double>>(const []); // see _place; the empty slot is the first
 
   @override
   void initState() {
@@ -120,18 +115,41 @@ class _BookStripState extends State<BookStrip> {
   @override
   void dispose() {
     _scroll.dispose();
+    _shifts.dispose();
     super.dispose();
   }
 
-  /// The box of move [i]'s text in the row, widened by the frame margin.
+  /// The box of move [i]'s text in the row, widened by the frame margin
+  /// (without its shift, see [_place]).
   Rect? _rectOf(int i) {
     if (i >= _moveKeys.length) return null;
-    final text = (i == _empty ? _emptyKey : _moveKeys[i]).currentContext?.findRenderObject() as RenderBox?;
+    final slot = (i == _empty ? _emptyKey : _moveKeys[i]).currentContext?.findRenderObject() as RenderBox?;
     final row = _rowKey.currentContext?.findRenderObject() as RenderBox?;
-    if (text == null || row == null || !text.hasSize) return null;
-    final box = text.localToGlobal(Offset.zero, ancestor: row) & text.size;
-    return Rect.fromCenter(center: box.center, width: box.width + 2 * _frameMargin, height: widget.frameHeight);
+    if (slot == null || row == null || !slot.hasSize) return null;
+    final box = slot.localToGlobal(Offset.zero, ancestor: row) & slot.size;
+    return Rect.fromCenter(center: box.center, width: box.width - _gap + 2 * _frameMargin, height: widget.frameHeight);
   }
+
+  /// How far the window pushes move [i] aside: not at all in the middle, by the
+  /// frame margin from the place next to it on.
+  double _shiftOf(int i) {
+    final rect = _rectOf(i);
+    if (rect == null || !_scroll.hasClients) return 0;
+    final away = rect.center.dx - _scroll.offset;
+    final inner = i + (away > 0 ? -1 : 1);
+    final neighbour = inner < (widget.emptySlot ? _empty : 0) || inner >= widget.moves.length ? null : _rectOf(inner);
+    if (neighbour == null) return 0;
+    return _frameMargin * (away / (rect.center.dx - neighbour.center.dx).abs()).clamp(-1.0, 1.0);
+  }
+
+  void _place() => _shifts.value = [for (var i = _empty; i < widget.moves.length; i++) _shiftOf(i)];
+
+  Widget _shifted(int i, Widget child) => ValueListenableBuilder(
+    valueListenable: _shifts,
+    builder: (context, shifts, child) =>
+        Transform.translate(offset: Offset(i + 1 < shifts.length ? shifts[i + 1] : 0, 0), child: child),
+    child: child,
+  );
 
   /// Once laid out: fits the window to the current move and, with [center],
   /// brings that move into it.
@@ -147,6 +165,7 @@ class _BookStripState extends State<BookStrip> {
         _direction = 0;
         _turn = _scroll.offset;
       }
+      _place();
     });
   }
 
@@ -201,6 +220,7 @@ class _BookStripState extends State<BookStrip> {
   bool _onScroll(ScrollNotification notification) {
     if (notification is ScrollUpdateNotification) {
       _trackDirection();
+      _place();
       final nearest = _nearest();
       if (nearest != _current) {
         setState(() => _current = nearest);
@@ -236,7 +256,7 @@ class _BookStripState extends State<BookStrip> {
     if (_direction == 0 || next < (widget.emptySlot ? _empty : 0) || next >= widget.moves.length) return _current;
     final rect = _rectOf(next);
     if (window == null || rect == null) return _current;
-    final text = rect.deflate(_frameMargin);
+    final text = rect.deflate(_frameMargin).shift(Offset(_shiftOf(next), 0));
     final half = window.width / 2;
     final entered = _direction > 0 ? text.left < _scroll.offset + half : text.right > _scroll.offset - half;
     return entered ? next : _current;
@@ -281,6 +301,17 @@ class _BookStripState extends State<BookStrip> {
     while (_moveKeys.length < widget.moves.length) {
       _moveKeys.add(GlobalKey());
     }
+    final letter = TextPainter(
+      text: TextSpan(
+        text: 'B',
+        style: DefaultTextStyle.of(context).style.merge(TextStyle(fontSize: widget.fontSize)),
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    _gap = letter.width;
+    letter.dispose();
+    final slotPadding = EdgeInsets.symmetric(horizontal: _gap / 2);
     final window = _window;
     return SizedBox(
       height: widget.height,
@@ -321,45 +352,38 @@ class _BookStripState extends State<BookStrip> {
                       children: [
                         if (widget.emptySlot)
                           GestureDetector(
+                            key: _emptyKey,
                             behavior: HitTestBehavior.opaque,
                             onTap: () => _slideTo(_empty),
-                            child: SizedBox(
-                              height: widget.height,
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: _movePadding, right: _movePadding + _emptyGap),
-                                child: Center(
-                                  child: _EmptySlot(
-                                    key: _emptyKey,
-                                    fontSize: widget.fontSize,
-                                    height: widget.frameHeight,
-                                  ),
-                                ),
-                              ),
+                            child: Padding(
+                              padding: slotPadding,
+                              child: _EmptySlot(fontSize: widget.fontSize, height: widget.height),
                             ),
                           ),
                         for (var i = 0; i < widget.moves.length; i++)
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => widget.onPlay(widget.moves[i]),
-                            onLongPress: widget.onLongPress == null ? null : () => widget.onLongPress!(widget.moves[i]),
-                            child: SizedBox(
-                              height: widget.height,
-                              child: Stack(
-                                children: [
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: _movePadding),
-                                    child: Center(
-                                      child: _MoveText(
-                                        key: _moveKeys[i],
-                                        move: widget.moves[i],
-                                        fontSize: widget.fontSize,
-                                        // only the move in the window is lime and bold
-                                        current: i == _current,
-                                        showMastery: widget.showMastery,
-                                      ),
+                          SizedBox(
+                            key: _moveKeys[i],
+                            height: widget.height,
+                            child: _shifted(
+                              i,
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => widget.onPlay(widget.moves[i]),
+                                onLongPress: widget.onLongPress == null
+                                    ? null
+                                    : () => widget.onLongPress!(widget.moves[i]),
+                                child: Padding(
+                                  padding: slotPadding,
+                                  child: Center(
+                                    child: _MoveText(
+                                      move: widget.moves[i],
+                                      fontSize: widget.fontSize,
+                                      // only the move in the window is lime and bold
+                                      current: i == _current,
+                                      showMastery: widget.showMastery,
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
@@ -412,7 +436,7 @@ class _StripPhysics extends ClampingScrollPhysics {
 
 /// The empty slot: nothing to see, as wide as a short move.
 class _EmptySlot extends StatelessWidget {
-  const _EmptySlot({super.key, required this.fontSize, required this.height});
+  const _EmptySlot({required this.fontSize, required this.height});
 
   final double fontSize;
   final double height;
@@ -442,13 +466,7 @@ Widget transpositionIcon(double size) => RotatedBox(
 /// mastery bar sits in the room below the letters, so the move stays in the
 /// middle of the frame and on one line with the others, bar or not.
 class _MoveText extends StatelessWidget {
-  const _MoveText({
-    super.key,
-    required this.move,
-    required this.current,
-    required this.fontSize,
-    required this.showMastery,
-  });
+  const _MoveText({required this.move, required this.current, required this.fontSize, required this.showMastery});
 
   final BookMove move;
   final bool current;

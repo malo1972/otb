@@ -71,32 +71,53 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  // from a move's text to the window's frame: 18 between the texts, 8 in the frame
+  testWidgets('a capital letter between two moves, and between the window and the next', (tester) async {
+    await show(tester);
+    const letter = stripFontSize; // every letter of the test font is a square
+    Rect window() => tester.getRect(
+      find.byWidgetPredicate((w) => w is Container && (w.decoration as BoxDecoration?)?.border != null),
+    );
+    Matcher isLetter() => moreOrLessEquals(letter, epsilon: 0.5);
+    expect(box(tester, 1).left - window().right, isLetter());
+    expect(box(tester, 2).left - box(tester, 1).right, isLetter());
+    expect(box(tester, 3).left - box(tester, 2).right, isLetter());
+
+    await lift(tester, await slide(tester, -31)); // the second move: one on each side
+    expect(window().left - box(tester, 0).right, isLetter());
+    expect(box(tester, 2).left - window().right, isLetter());
+
+    await lift(tester, await slide(tester, 31));
+    await lift(tester, await slide(tester, 33)); // the empty window
+    expect(selected.last, isNull);
+    expect(box(tester, 0).left - window().right, isLetter());
+  });
+
+  // the letter between the window and the next move: 28 in the test font
   testWidgets('the next move slides in once its first letter is in the window', (tester) async {
     await show(tester);
-    await lift(tester, await slide(tester, -13));
+    await lift(tester, await slide(tester, -31));
     inWindow(tester, 1);
     expect(selected, [1]);
   });
 
   testWidgets('with no letter in the window the move slides back', (tester) async {
     await show(tester);
-    await lift(tester, await slide(tester, -7));
+    await lift(tester, await slide(tester, -24));
     inWindow(tester, 0);
     expect(selected, isEmpty);
   });
 
   testWidgets('the move before slides in the same way', (tester) async {
     await show(tester);
-    await lift(tester, await slide(tester, -13));
-    await lift(tester, await slide(tester, 13));
+    await lift(tester, await slide(tester, -31));
+    await lift(tester, await slide(tester, 31));
     inWindow(tester, 0);
     expect(selected, [1, 0]);
   });
 
   testWidgets('a pull back keeps the move', (tester) async {
     await show(tester);
-    final finger = await slide(tester, -25);
+    final finger = await slide(tester, -36);
     for (var i = 0; i < 10; i++) {
       await finger.moveBy(const Offset(1, 0), timeStamp: Duration(seconds: 9, milliseconds: 16 * i));
       await tester.pump(const Duration(milliseconds: 16));
@@ -118,7 +139,7 @@ void main() {
 
   testWidgets('a touch while the move slides in does not stop it half way', (tester) async {
     await show(tester);
-    final finger = await slide(tester, -13);
+    final finger = await slide(tester, -31);
     await finger.up(timeStamp: const Duration(seconds: 10));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
@@ -131,7 +152,7 @@ void main() {
 
   testWidgets('past the first move the empty slot slides in', (tester) async {
     await show(tester);
-    await lift(tester, await slide(tester, 30));
+    await lift(tester, await slide(tester, 33));
     expect(selected, [null]);
   });
 
