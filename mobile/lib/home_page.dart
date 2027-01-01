@@ -7,11 +7,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:math' as math;
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:chessground/chessground.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -28,6 +30,7 @@ import 'glow.dart';
 import 'main.dart' show lime;
 import 'notation_line.dart';
 import 'path_icon.dart';
+import 'report.dart';
 import 'settings.dart';
 
 /// Arrows shaped as on lichess.org: lime for the book move in the strip's
@@ -208,52 +211,220 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _syncState = settings.googleSignedIn ? _SyncState.unsynced : null;
     _syncWatch = Timer.periodic(const Duration(seconds: 2), (_) => _checkSynced());
     final side = settings.activeBook;
+    Future<void> started = Future.value();
     if (side != null && _hasBook(side)) {
       _startSync = settings.googleSignedIn;
-      (settings.googleSignedIn ? _syncBooks(quiet: true, reactivate: false) : Future<void>.value())
+      started = (settings.googleSignedIn ? _syncBooks(quiet: true, reactivate: false) : Future<void>.value())
           .then((_) => _activate(side))
           .whenComplete(() {
             if (mounted) setState(() => _startSync = false);
           })
           .then((_) => _restoreSession(side));
     }
-    // after a crash or an error: offer to send a report
-    if (Diagnostics.reportPending) WidgetsBinding.instance.addPostFrameCallback((_) => _offerReport());
+    // after a crash or an error: offer to send a report, once the screen is as
+    // it was (or if that takes too long)
+    if (Diagnostics.reportPending) {
+      started
+          .timeout(const Duration(seconds: 10), onTimeout: () {})
+          .then((_) => Future<void>.delayed(const Duration(milliseconds: 500)))
+          .whenComplete(() {
+            if (mounted) _offerReport();
+          });
+    }
   }
 
-  /// Asks, after a crash or an error, whether to send a report by email.
-  Future<void> _offerReport() async {
-    final send = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('OTB had a problem'),
-        content: const SingleChildScrollView(
-          child: Text(
-            'OTB closed unexpectedly or ran into an error last time. '
-            'Would you send a report to help fix it?\n\n'
-            'Your mail app opens with the report attached, so you see it before sending. '
-            'It holds the app version, the phone model, the error messages and '
-            'the last steps in the app, not your books or notes.',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Not now')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Send Report')),
+  // --- problem reports -------------------------------------------------
+
+  final _screenKey = GlobalKey(); // for the picture of the screen
+
+  /// After a crash or an error: asks whether to send a report by email.
+  Future<void> _offerReport() => _sendReport(afterCrash: true);
+
+  /// Report a Problem: everything about this moment is kept first, then the
+  /// user is asked (report.dart).
+  Future<void> _sendReport({bool afterCrash = false}) async {
+    final state = _stateNow();
+    final problems = _inconsistencies();
+    Uint8List? screen;
+    try {
+      await WidgetsBinding.instance.endOfFrame; // the menu is closed
+      final boundary = _screenKey.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final image = await boundary.toImage(pixelRatio: 2);
+      screen = (await image.toByteData(format: ImageByteFormat.png))?.buffer.asUint8List();
+      image.dispose();
+    } catch (error) {
+      Diagnostics.log('No picture of the screen: $error');
+    }
+    problems.addAll(await _coreInconsistencies());
+    if (!mounted) return;
+    if (!await reportProblem(context, (state: state, problems: problems, screen: screen), afterCrash: afterCrash)) {
+      _message('Could not create the report. Please write to $reportAddress');
+    }
+  }
+
+  /// All of the screen's state, for a problem report. Notes: only their length.
+  Map<String, Object?> _stateNow() {
+    final media = MediaQuery.of(context);
+    return {
+      'time': DateTime.now().toIso8601String(),
+      'mode': _mode.name,
+      'book': {
+        'open': _activeBook?.marker,
+        'opening': _opening,
+        for (final side in BookSide.values)
+          side.name: {'name': settings.bookName(side), 'path': settings.bookPath(side), 'exists': _hasBook(side)},
+      },
+      'line': {
+        'moves': _line.map((m) => m.uci).join(' '),
+        'san': _moveOrderText(_sans),
+        'ply': _ply,
+        'length': _line.length,
+        'fen': _position.fen,
+        'opening': '$_openingName',
+        'transposition_plies': _transpositionPlies.toList(),
+      },
+      'board': {
+        'fen': _board.fen,
+        'last_move': _board.lastMove?.uci,
+        'interactive': _board.interactive,
+        'orientation': _orientation.name,
+        'pieces': {for (final MapEntry(:key, :value) in _board.pieces.entries) key.name: value.fenChar},
+      },
+      'book_moves': {
+        'moves': [
+          for (final m in _bookMoves)
+            {'uci': m.move.uci, 'san': m.san, 'weight': m.weight, 'mastery': m.mastery, 'starred': m.starred},
         ],
-      ),
-    );
-    if (send == true) {
-      await _sendReport();
-    } else {
-      Diagnostics.dismissReport();
-    }
+        'selected': _selected,
+        'requests': _bookRequest,
+      },
+      'star': {'book_move': _star.book, 'starred': _star.own, 'on_star_line': _star.line},
+      'note': {
+        'line': _noteLine?.map((m) => m.uci).join(' '),
+        'length': _noteController.text.length,
+        'ready': _noteReady,
+        'focus': _noteFocus.hasFocus,
+        'unsaved': _noteTimer?.isActive ?? false,
+      },
+      'engine': {
+        'on': _engineOn,
+        'state': _engine?.describe() ?? 'not started',
+        'moves': [for (final m in _engineMoves) '${m.move.uci} ${m.chances.toStringAsFixed(3)}'],
+        'evaluation': _evaluation,
+      },
+      'training': {
+        'start_ply': _trainStart,
+        'your_turn': _yourTurn,
+        'checking': _checking,
+        'hint': _hint,
+        'hint_moves': [for (final m in _hintMoves) m.uci],
+        'round': '${_round.trained}/${_round.lines}, done: ${_round.done}',
+        'feedback': _feedback?.name,
+        'mark': '$_mark',
+        'run': _trainRun,
+        'has_stars': _hasStars,
+        'star_found': _starFound,
+      },
+      'sync': {
+        'state': _syncState?.name,
+        'at_start': _startSync,
+        'checking': _syncChecking,
+        'running': _backgroundSync != null,
+        'last_fetch': _lastFetch.toIso8601String(),
+      },
+      'screen': {
+        'autoplay': _autoplay != null,
+        'transpositions': _transpositions?.orders.length,
+        'keyboard': _keyboardOpen,
+        'size': '${media.size.width} x ${media.size.height}',
+        'pixel_ratio': media.devicePixelRatio,
+        'padding_top_bottom': [media.viewPadding.top, media.viewPadding.bottom],
+        'keyboard_height': media.viewInsets.bottom,
+        'text_size_16': media.textScaler.scale(16),
+      },
+      'core_calls_waiting': CoreBridge.waiting.values.toList(),
+    };
   }
 
-  Future<void> _sendReport() async {
-    if (!await Diagnostics.sendReport()) {
-      _message('Could not open a mail app. Please write to ${Diagnostics.reportAddress}');
+  /// What does not fit together in the state now, for a problem report.
+  List<String> _inconsistencies() {
+    final found = <String>[];
+    try {
+      if (_sans.length != _line.length || _positions.length != _line.length + 1) {
+        found.add('Line of ${_line.length} moves, ${_sans.length} names, ${_positions.length} positions');
+      }
+      if (_ply < 0 || _ply > _line.length) found.add('Ply $_ply of ${_line.length}');
+      Position pos = Chess.initial;
+      for (var i = 0; i < _line.length; i++) {
+        final move = pos.normalizeMove(_line[i]);
+        if (!pos.isLegal(move)) {
+          found.add('Move ${i + 1} of the line, ${_line[i].uci}, is illegal in ${pos.fen}');
+          break;
+        }
+        final (next, san) = pos.makeSan(move);
+        if (i < _sans.length && san != _sans[i]) found.add('Move ${i + 1} is $san, shown as ${_sans[i]}');
+        if (i + 1 < _positions.length && next.fen != _positions[i + 1].fen) {
+          found.add('Position after move ${i + 1} is ${next.fen}, kept as ${_positions[i + 1].fen}');
+        }
+        pos = next;
+      }
+      final shown = _position;
+      if (_board.fen != shown.fen) {
+        found.add(
+          'The board has ${_board.fen}, the line ${shown.fen}'
+          '${_checking ? ' (a move in train mode is being checked: may be right)' : ''}',
+        );
+      }
+      if (!mapEquals(_board.pieces, readFen(_board.fen))) found.add('The pieces drawn are not those of the board');
+      for (final m in _bookMoves) {
+        if (!shown.isLegal(shown.normalizeMove(m.move))) found.add('Book move ${m.move.uci} is illegal here');
+      }
+      for (final m in _engineMoves) {
+        if (!shown.isLegal(shown.normalizeMove(m.move))) found.add('Engine move ${m.move.uci} is illegal here');
+      }
+      final selected = _selected;
+      if (selected != null && selected > 0 && selected >= _bookMoves.length) {
+        found.add('Book move $selected selected of ${_bookMoves.length}');
+      }
+      if (_noteReady && !listEquals(_noteLine, _line.sublist(0, _ply))) {
+        found.add('The note shown belongs to another position');
+      }
+      if (_activeBook != settings.activeBook) {
+        found.add('Open book ${_activeBook?.name}, in the settings ${settings.activeBook?.name}');
+      }
+    } catch (error) {
+      found.add('Could not check further: $error');
     }
+    return found;
   }
+
+  /// The same between the screen and the core (which may hang).
+  Future<List<String>> _coreInconsistencies() async {
+    if (_activeBook == null) return [];
+    final found = <String>[];
+    try {
+      final line = _line.sublist(0, _ply);
+      final shown = [for (final m in _bookMoves) m.move.uci];
+      final training = _trainMode && _yourTurn;
+      final moves = await CoreBridge.bookMoves(line).timeout(const Duration(seconds: 3));
+      final book = [for (final m in moves) m.move.uci];
+      if (!listEquals(shown, book)) found.add('Book moves shown: $shown, in the book: $book');
+      final core = await CoreBridge.debugState().timeout(const Duration(seconds: 3));
+      final path = core['book']?['path'];
+      if (path != settings.bookPath(_activeBook!)) found.add('The core has the book $path open');
+      final session = core['training'];
+      if (training && session != null && !_samePosition(session['fen'] as String, _positions[line.length].fen)) {
+        found.add('The training is at ${session['fen']}, the board at ${_positions[line.length].fen}');
+      }
+    } catch (error) {
+      found.add('The book did not answer: $error');
+    }
+    return found;
+  }
+
+  /// Without the move counters and the en passant square, which the two chess
+  /// libraries may write differently.
+  static bool _samePosition(String a, String b) => a.split(' ').take(3).join(' ') == b.split(' ').take(3).join(' ');
 
   void _saveSession() {
     _flushNote(); // the app may be closed from the background
@@ -263,20 +434,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'book': side.name,
       'line': [for (final m in _line) m.uci],
       'ply': _ply,
+      if (_trainMode) 'trainStart': _trainStart,
       'mode': _mode.name,
       'orientation': _orientation.name,
     });
   }
 
   /// The line, move, mode and board orientation the app was left with, if
-  /// that was in the book of [side].
+  /// that was in the book of [side]. A training begins again where it was
+  /// started, not at the move it was left at: else only the lines from there
+  /// would be trained.
   void _restoreSession(BookSide side) {
     final json = settings.session;
+    Diagnostics.log('Back to where the app was left: $json');
     if (json == null || !mounted || _activeBook != side) return;
     try {
       final s = jsonDecode(json) as Map<String, dynamic>;
       if (s['book'] != side.name) return;
-      final moves = [for (final uci in (s['line'] as List).cast<String>()) NormalMove.fromUci(uci)];
+      var moves = [for (final uci in (s['line'] as List).cast<String>()) NormalMove.fromUci(uci)];
+      final trainStart = s['trainStart'] as int?;
+      if (trainStart != null) moves = moves.take(trainStart).toList();
       if (moves.isNotEmpty) {
         _loadLine(moves);
         _goTo((s['ply'] as int).clamp(0, _line.length));
@@ -326,6 +503,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _goTo(int ply) {
     ply = ply.clamp(0, _line.length);
     setState(() => _ply = ply);
+    Diagnostics.log('Position ${_diagnosticStatus()}');
     _board.updatePosition(_game());
     _loadBookMoves();
     _loadStar();
@@ -2428,10 +2606,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _message(String text) {
+    Diagnostics.log('Message: $text');
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _flip() => setState(() => _orientation = _orientation.opposite);
+  void _flip() {
+    Diagnostics.log('Flip the board');
+    setState(() => _orientation = _orientation.opposite);
+  }
 
   /// The book a tap on the top line's book opens: the other side's, once both
   /// books are selected; null before that.
@@ -2563,7 +2745,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ListTile(
         leading: const Icon(Icons.bug_report_outlined),
         title: const Text('Report a Problem'),
-        subtitle: const Text('Email an error report to Gambit Gear'),
+        subtitle: const Text('With a picture of the screen and the last steps'),
         onTap: () {
           _closeMenu();
           _sendReport();
@@ -3183,15 +3365,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _closeTranspositions();
         }
       },
-      child: Scaffold(
-        body: SafeArea(
-          child: Listener(
-            // any touch stops autoplay
-            onPointerDown: (_) {
-              _touchStoppedAutoplay = _autoplay != null ? DateTime.now() : null;
-              _stopAutoplay();
-            },
-            child: LayoutBuilder(builder: (context, constraints) => _adaptive(constraints)),
+      child: RepaintBoundary(
+        key: _screenKey,
+        child: Scaffold(
+          body: SafeArea(
+            child: Listener(
+              // any touch stops autoplay
+              onPointerDown: (_) {
+                _touchStoppedAutoplay = _autoplay != null ? DateTime.now() : null;
+                _stopAutoplay();
+              },
+              child: LayoutBuilder(builder: (context, constraints) => _adaptive(constraints)),
+            ),
           ),
         ),
       ),
@@ -3339,6 +3524,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                           moves: _bookMoves,
                           onSelected: (i) {
+                            Diagnostics.log('Book move in the window: ${i ?? 'none'}');
                             if (i == null) settings.emptySlotUsed = true;
                             setState(() => _selected = i);
                             _loadOpening(next: i == null ? null : _bookMoves[i].move);

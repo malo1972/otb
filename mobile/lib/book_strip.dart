@@ -13,7 +13,7 @@
 //
 // In front of the first move is one empty slot: the moves can be slid one
 // step to the right, then the window is empty and the board shows no book
-// arrow. A dashed frame marks it.
+// arrow.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -279,7 +279,6 @@ class _BookStripState extends State<BookStrip> {
                                   key: _emptyKey,
                                   fontSize: widget.fontSize,
                                   height: widget.frameHeight,
-                                  current: _current == _empty,
                                 ),
                               ),
                             ),
@@ -357,65 +356,19 @@ class _StripPhysics extends ClampingScrollPhysics {
   }
 }
 
-/// The empty slot: a dashed frame, the size of the window there. In the window
-/// it is invisible.
+/// The empty slot: nothing to see, as wide as a short move.
 class _EmptySlot extends StatelessWidget {
-  const _EmptySlot({super.key, required this.fontSize, required this.height, required this.current});
+  const _EmptySlot({super.key, required this.fontSize, required this.height});
 
   final double fontSize;
   final double height;
-  final bool current;
 
   @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.textScalerOf(context).scale(fontSize);
-    return Semantics(
-      button: true,
-      label: 'Hide the book move arrow',
-      child: AnimatedOpacity(
-        opacity: current ? 0 : 1,
-        duration: _settle,
-        child: CustomPaint(size: Size(size * 1.3, height), painter: _EmptySlotPainter(Theme.of(context).hintColor)),
-      ),
-    );
-  }
-}
-
-class _EmptySlotPainter extends CustomPainter {
-  const _EmptySlotPainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final line = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
-    // the window's frame, a little smaller to keep off the first move
-    final frame = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromCenter(
-            center: size.center(Offset.zero),
-            width: size.width + 2 * _frameMargin - 6,
-            height: size.height - 6,
-          ),
-          const Radius.circular(8),
-        ),
-      );
-    for (final metric in frame.computeMetrics()) {
-      final dashes = (metric.length / 8).round();
-      final step = metric.length / dashes;
-      for (var i = 0; i < dashes; i++) {
-        canvas.drawPath(metric.extractPath(i * step, (i + 0.5) * step), line);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_EmptySlotPainter old) => old.color != color;
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: 'Hide the book move arrow',
+    child: SizedBox(width: MediaQuery.textScalerOf(context).scale(fontSize) * 1.3, height: height),
+  );
 }
 
 /// Marks a move that leads to a transposition: two arrows merging into one,

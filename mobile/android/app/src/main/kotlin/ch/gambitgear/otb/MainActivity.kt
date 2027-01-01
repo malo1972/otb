@@ -9,6 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import android.graphics.Rect
 import com.chaquo.python.Python
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -27,6 +30,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Bridge between the Flutter UI and the Python book logic.
@@ -39,6 +44,8 @@ class MainActivity : FlutterActivity() {
     // Syncing waits for Google, so it has a thread of its own: the board goes
     // on meanwhile. It works on the book files only (locked in otb_core).
     private val syncWorker = Executors.newSingleThreadExecutor()
+    // Problem reports have one too: they must work while the book's hangs.
+    private val reportWorker = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
     // The Flutter call waiting for the answer of Google's sign-in sheet.
     private var authorizing: MethodChannel.Result? = null
@@ -118,7 +125,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "exitReasons" -> {
                         val since = (call.arguments as? Number)?.toLong() ?: 0L
-                        worker.execute {
+                        reportWorker.execute {
                             val answer = try { exitReasons(since) } catch (e: Exception) { "[]" }
                             ui.post { result.success(answer) }
                         }
@@ -126,6 +133,32 @@ class MainActivity : FlutterActivity() {
                     "device" -> result.success(
                         "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
                     )
+                    // for a problem report: all about the phone, Android's log
+                    // of this app, its last ends, what its threads are doing
+                    "details" -> reportWorker.execute {
+                        val answer = JSONObject()
+                        for ((name, read) in listOf<Pair<String, () -> Any>>(
+                            "device" to ::deviceDetails,
+                            "exits" to { exitReasons(0, all = true) },
+                            "threads" to ::threads,
+                            "logcat" to ::logcat,
+                        )) {
+                            answer.put(name, try { read() } catch (e: Exception) { "not available: $e" })
+                        }
+                        ui.post { result.success(answer.toString()) }
+                    }
+                    "zip" -> {
+                        val a = call.arguments as List<*>
+                        reportWorker.execute {
+                            try {
+                                zip(File(a[0] as String), File(a[1] as String))
+                                val kept = keepReport(File(a[1] as String), a[2] as String)
+                                ui.post { result.success(kept) }
+                            } catch (e: Exception) {
+                                ui.post { result.error("zip", e.message, null) }
+                            }
+                        }
+                    }
                     "sendReport" -> {
                         val a = call.arguments as List<*>
                         result.success(sendReport(a[0] as String, a[1] as String, a[2] as String, a[3] as String))
@@ -211,8 +244,9 @@ class MainActivity : FlutterActivity() {
      * Android's record of how the app's process ended (Android 11 and later):
      * crashes, native crashes and "not responding", newer than [since]
      * (milliseconds), as JSON. Native crashes and ANRs come with their trace.
+     * [all]: every end, also closed by the user or for lack of memory.
      */
-    private fun exitReasons(since: Long): String {
+    private fun exitReasons(since: Long, all: Boolean = false): String {
         val list = JSONArray()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return list.toString()
         val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -222,12 +256,16 @@ class MainActivity : FlutterActivity() {
             ApplicationExitInfo.REASON_ANR to "not responding (ANR)",
         )
         for (exit in am.getHistoricalProcessExitReasons(packageName, 0, 10)) {
-            val name = names[exit.reason] ?: continue
+            val name = names[exit.reason] ?: if (all) "reason ${exit.reason}" else continue
             if (exit.timestamp <= since) continue
             val item = JSONObject()
                 .put("time", exit.timestamp)
                 .put("reason", name)
                 .put("description", exit.description ?: "")
+            if (all) {
+                item.put("status", exit.status).put("importance", exit.importance)
+                    .put("pss_kb", exit.pss).put("rss_kb", exit.rss)
+            }
             if (exit.reason != ApplicationExitInfo.REASON_CRASH) {
                 try {
                     exit.traceInputStream?.use {
@@ -242,6 +280,77 @@ class MainActivity : FlutterActivity() {
             list.put(item)
         }
         return list.toString()
+    }
+
+    /** The phone, the screen, memory and storage, and how the app was installed. */
+    private fun deviceDetails(): JSONObject {
+        val memory = ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val metrics = resources.displayMetrics
+        val config = resources.configuration
+        val runtime = Runtime.getRuntime()
+        return JSONObject()
+            .put("model", "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            .put("android", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), patch ${Build.VERSION.SECURITY_PATCH}")
+            .put("build", Build.DISPLAY)
+            .put("abis", Build.SUPPORTED_ABIS.joinToString())
+            .put("screen", "${metrics.widthPixels}x${metrics.heightPixels}, density ${metrics.densityDpi}")
+            .put("font_scale", config.fontScale.toDouble())
+            .put("locale", config.locales.toLanguageTags())
+            .put("time_zone", java.util.TimeZone.getDefault().id)
+            .put("memory_mb", "${memory.availMem shr 20} free of ${memory.totalMem shr 20}, low: ${memory.lowMemory}")
+            .put("java_heap_mb", "${(runtime.totalMemory() - runtime.freeMemory()) shr 20} of ${runtime.maxMemory() shr 20}")
+            .put("native_heap_mb", android.os.Debug.getNativeHeapAllocatedSize() shr 20)
+            .put("storage_free_mb", filesDir.usableSpace shr 20)
+            .put("power_save", power.isPowerSaveMode)
+            .put("app_first_installed", java.util.Date(info.firstInstallTime).toString())
+            .put("app_updated", java.util.Date(info.lastUpdateTime).toString())
+            .put("process_runs_s", (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()) / 1000)
+            .put("phone_runs_s", SystemClock.elapsedRealtime() / 1000)
+    }
+
+    /** Where each thread is now: shows what a hanging app waits for. */
+    private fun threads(): String = Thread.getAllStackTraces().entries
+        .sortedBy { it.key.name }
+        .joinToString("\n\n") { (thread, stack) ->
+            "${thread.name} (${thread.state})\n" + stack.joinToString("\n") { "    at $it" }
+        }
+
+    /** Android's log of this app (an app gets only its own lines). */
+    private fun logcat(): String {
+        val process = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-b", "main,system,crash", "-t", "5000")
+            .redirectErrorStream(true).start()
+        return process.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    /** Packs all files in [folder] (and its folders) into [target]. */
+    private fun zip(folder: File, target: File) {
+        ZipOutputStream(target.outputStream().buffered()).use { out ->
+            for (file in folder.walkTopDown().filter { it.isFile }) {
+                out.putNextEntry(ZipEntry(file.relativeTo(folder).path))
+                file.inputStream().use { it.copyTo(out) }
+                out.closeEntry()
+            }
+        }
+    }
+
+    /**
+     * Keeps a copy of the report as [name] where a computer connected for
+     * debugging can fetch it (Android/data/<app>/files/reports), the last
+     * five; its path. Only since Android 11: before, other apps could read it.
+     */
+    private fun keepReport(report: File, name: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return try {
+            val folder = getExternalFilesDir("reports") ?: return null
+            val copy = report.copyTo(File(folder, name), overwrite = true)
+            folder.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
+            copy.path
+        } catch (e: Exception) {
+            null // the mail has the report
+        }
     }
 
     /**
@@ -274,7 +383,7 @@ class MainActivity : FlutterActivity() {
     private fun sendReport(path: String, to: String, subject: String, body: String): Boolean {
         val uri = FileProvider.getUriForFile(this, "$packageName.diagnostics", File(path))
         fun send(app: String) = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
+            type = "application/zip"
             setPackage(app)
             putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
             putExtra(Intent.EXTRA_SUBJECT, subject)

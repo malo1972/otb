@@ -62,7 +62,7 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.SEND"/>
-            <data android:mimeType="text/plain"/>
+            <data android:mimeType="application/zip"/>
         </intent>
         <!-- links in About open in the browser -->
         <intent>

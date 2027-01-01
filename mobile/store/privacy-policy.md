@@ -46,10 +46,15 @@ OTB's access, choose Sign Out in OTB, or remove OTB in your Google account under
 on your devices stay in either case.
 
 **Problem reports (Android, optional).** If you choose Report a Problem, OTB
-prepares an e-mail to us in your mail app. The attached report contains the app
-version, your phone model, error messages and what the app was showing (such as
-the book name and the current line), but not your books or notes. You can read it
-first, and nothing is sent unless you send the e-mail yourself. We then see your
+prepares an e-mail to us in your mail app. The attached report contains what you
+wrote about the problem, a picture of the app's screen (with a note, if one is
+showing), the app version, your settings, the names of your books, the line on
+the board, a log of your last steps in the app, error messages and technical
+details of your phone (such as model, Android version, language, time zone and
+free memory). Your books and notes are included only if you tick that. Your
+Google sign-in is never included. You can open the report first, and nothing is
+sent unless you send the e-mail yourself. The last five reports stay on your
+phone in the app's own folder until you uninstall the app. We then see your
 e-mail address, use it and the report only to deal with the problem, and delete
 both once they are no longer needed.
 
@@ -107,10 +112,15 @@ Bücher auf deinen Geräten bleiben in beiden Fällen erhalten.
 
 **Fehlerberichte (Android, freiwillig).** Wenn du «Report a Problem» wählst,
 bereitet OTB in deiner Mail-App eine E-Mail an uns vor. Der angehängte Bericht
-enthält die App-Version, dein Telefonmodell, Fehlermeldungen und was die App
-gerade anzeigte (etwa den Namen des Buchs und die aktuelle Variante), aber weder
-deine Bücher noch deine Notizen. Du kannst ihn vorher lesen, und gesendet wird
-nur, wenn du die E-Mail selbst abschickst. Wir sehen dann deine E-Mail-Adresse,
+enthält deine Beschreibung des Problems, ein Bild des App-Bildschirms (samt Notiz,
+falls gerade eine angezeigt wird), die App-Version, deine Einstellungen, die Namen
+deiner Bücher, die Variante auf dem Brett, ein Protokoll deiner letzten Schritte in
+der App, Fehlermeldungen und technische Angaben zu deinem Telefon (etwa Modell,
+Android-Version, Sprache, Zeitzone und freier Speicher). Deine Bücher und Notizen
+sind nur dabei, wenn du das ankreuzt. Deine Google-Anmeldung ist nie enthalten. Du
+kannst den Bericht vorher öffnen, und gesendet wird nur, wenn du die E-Mail selbst
+abschickst. Die letzten fünf Berichte bleiben im eigenen Ordner der App auf deinem
+Telefon, bis du die App deinstallierst. Wir sehen dann deine E-Mail-Adresse,
 verwenden sie und den Bericht nur, um das Problem zu bearbeiten, und löschen
 beides, sobald es nicht mehr gebraucht wird.
 

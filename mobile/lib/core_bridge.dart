@@ -162,14 +162,53 @@ class GoogleAuth {
 class CoreBridge {
   static const _channel = MethodChannel('otb/core');
 
-  /// Calls the core; an error goes into the log (with Python's traceback)
-  /// and on to the caller, who shows it.
+  /// Calls whose arguments or answers hold notes or the Google sign-in: only
+  /// their names go into the log.
+  static const _private = {
+    'note',
+    'set_note',
+    'sign_in_start',
+    'sign_in_poll',
+    'sign_out',
+    'sync_book',
+    'drive_books',
+    'open_drive_book',
+    'pgn_players',
+    'import_pgn',
+  };
+
+  /// The calls the core has not answered yet, for a problem report.
+  static final Map<int, String> waiting = {};
+  static int _calls = 0;
+  static String _lastSyncCheck = '';
+
+  static String _short(String text) => text.length > 400 ? '${text.substring(0, 400)}…' : text;
+
+  /// What the core has open now, for a problem report.
+  static Future<dynamic> debugState() => _call('debug_state', []);
+
+  /// Calls the core; the call goes into the log, an error too (with Python's
+  /// traceback) and on to the caller, who shows it.
   static Future<String?> _invoke(String method, [List<Object>? args]) async {
+    final call = ++_calls;
+    final private = _private.contains(method);
+    final text = private ? method : '$method(${_short((args ?? const []).join(', '))})';
+    final watch = Stopwatch()..start();
+    waiting[call] = '$text, since ${DateTime.now().toIso8601String()}';
     try {
-      return await _channel.invokeMethod<String>(method, args);
+      final answer = await _channel.invokeMethod<String>(method, args);
+      final result = private ? '${answer?.length ?? 0} characters' : _short(answer ?? 'null');
+      // asked every two seconds: only what is new
+      if (method != 'debug_state' && (method != 'sync_check' || result != _lastSyncCheck)) {
+        Diagnostics.log('Core #$call $text, ${watch.elapsedMilliseconds} ms: $result');
+      }
+      if (method == 'sync_check') _lastSyncCheck = result;
+      return answer;
     } on PlatformException catch (error) {
       Diagnostics.log('Core error in $method: ${error.message}\n${error.details ?? ''}');
       rethrow;
+    } finally {
+      waiting.remove(call);
     }
   }
 

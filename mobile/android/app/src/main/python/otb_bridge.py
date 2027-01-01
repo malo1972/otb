@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pkgutil
+import sys
 import zipfile
 
 import chess
@@ -185,6 +186,26 @@ def _trained_lines(path: str) -> TrainedLines:
 def _round() -> dict:
     """The training round: lines trained of all lines from the start."""
     return {"trained": _session.trained, "lines": _session.lines, "done": _session.round_done}
+
+
+def debug_state() -> str:
+    """What the core has open, for a problem report: the book, and the
+    training session's variables. No notes."""
+    state = {"python": sys.version, "python_chess": chess.__version__, "book": None, "training": None}
+    if _book is not None:
+        state["book"] = {
+            "path": _book.path, "color": _book.color, "entries": len(_book.entries),
+            "notes": len(_book.notes), "notes_problem": _book.notes_problem,
+            "changed_outside": _book.changed_outside(), "has_stars": _book.has_stars(),
+            "files_sha256": _content(_book.path),
+        }
+    if _session is not None:
+        state["training"] = {
+            "line": [move.uci() for move in _session.board.move_stack], "fen": _session.board.fen(),
+            "start_fen": _session.start.fen(),
+            "variables": {name: repr(value)[:500] for name, value in vars(_session).items()},
+        }
+    return json.dumps(state)
 
 
 def reset_mastery() -> str:

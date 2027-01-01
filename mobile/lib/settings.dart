@@ -43,7 +43,14 @@ class Settings {
 
   final SharedPreferences _prefs;
 
-  static Future<Settings> load() async => Settings._(await SharedPreferences.getInstance());
+  static Future<Settings> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    // left by test versions that synced with a server of the user's own
+    for (final key in const ['sync_url', 'sync_user', 'sync_password']) {
+      if (prefs.containsKey(key)) await prefs.remove(key);
+    }
+    return Settings._(prefs);
+  }
 
   T _enum<T extends Enum>(List<T> values, String key, T fallback) =>
       values.firstWhere((v) => v.name == _prefs.getString(key), orElse: () => fallback);

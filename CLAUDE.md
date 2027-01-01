@@ -39,6 +39,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
 - `mobile/` – the Android app (Flutter); uses `core/otb_core.py` through
   Chaquopy. Build and signing notes in `mobile/README.md`, Play Store
   listing in `mobile/store/`
+  Problem reports: `mobile/lib/report.dart` lists what is in the zip file,
+  `diagnostics.dart` writes the log. Fetch the last five from a connected
+  phone: `adb pull /sdcard/Android/data/ch.gambitgear.otb/files/reports`
 - `fastlane/metadata/android/` – F-Droid store texts (en-US, de-DE), icon,
   screenshots; add `changelogs/<versionCode>.txt` for each Android release
 - `tests/` – unittest suite; run with
