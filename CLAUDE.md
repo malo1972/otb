@@ -46,6 +46,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
   Problem reports: `mobile/lib/report.dart` lists what is in the zip file,
   `diagnostics.dart` writes the log. Fetch the last five from a connected
   phone: `adb pull /sdcard/Android/data/ch.gambitgear.otb/files/reports`
+  Screen sizes: `_Layout` in `mobile/lib/home_page.dart`, pinned down by
+  `mobile/test/layout_test.dart` (15 screen shapes; run it after every layout
+  change: `flutter test` in `mobile/`, pictures in `mobile/build/layouts/`)
 - `fastlane/metadata/android/` – F-Droid store texts (en-US, de-DE), icon,
   screenshots; add `changelogs/<versionCode>.txt` for each Android release
 - `tests/` – unittest suite; run with

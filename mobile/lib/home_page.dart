@@ -205,7 +205,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Diagnostics.status = _diagnosticStatus;
     // in use the note box has a frame, and two lines on short screens too
     _noteFocus.addListener(() {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (_noteOpen && !_noteFocus.hasFocus) return _closeNote();
+      setState(() {});
     });
     // signed in to Google Drive: the books are synced first, then opened
     _syncState = settings.googleSignedIn ? _SyncState.unsynced : null;
@@ -1579,7 +1581,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final request = ++_noteRequest;
     final line = _line.sublist(0, _ply);
     if (_noteLine != null && listEquals(_noteLine, line) && _noteReady) return;
-    setState(() => _noteReady = false);
+    setState(() {
+      _noteReady = false;
+      _noteOpen = false;
+    });
     String text;
     try {
       text = _activeBook == null ? '' : await CoreBridge.note(line);
@@ -1660,8 +1665,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// The size of the note box, given the [room] between the board and the
   /// book strip: three lines, in a smaller type if they don't fit otherwise.
   /// Where even that is too high (very large system text, short screens), as
-  /// many lines of the normal type as there is room for.
-  _NoteSize _noteSize(double room) {
+  /// many lines of the normal type as there is room for, at least one.
+  /// [open]: all the lines that fit (see [_noteOpen]).
+  _NoteSize _noteSize(double room, {bool open = false}) {
     final scaler = MediaQuery.textScalerOf(context);
     // as drawn, with the system's text size: a line's height and its baseline
     (double, double) line(double font) {
@@ -1688,6 +1694,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
     }
 
+    if (open) {
+      final one = line(_noteFont);
+      return size(_noteFont, math.max((room - 8) ~/ one.$1, 1), one);
+    }
     for (var font = _noteFont; font >= _smallestNoteFont; font--) {
       final one = line(font);
       if (3 * one.$1 + 3 <= room) return size(font, 3, one);
@@ -1700,7 +1710,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// (see [_noteSize]): the opening (name, ECO code in brackets) and
   /// below it, on a new line, the position's note. More text scrolls, with a
   /// bar at the side. A tap anywhere in it writes the note, in every mode.
-  Widget _noteBox(_NoteSize size) {
+  /// [single]: on short screens there is one line; a mark at its right tells
+  /// that the position has a note, and a tap opens the box ([open]), where
+  /// another one writes.
+  Widget _noteBox(_NoteSize size, {required bool single, required bool open}) {
+    final closed = single && !open;
+    final marked = closed && _noteController.text.trim().isNotEmpty;
     final theme = Theme.of(context);
     final style = _noteStyle(size.font);
     final opening = _openingName;
@@ -1713,7 +1728,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       child: TextFieldTapRegion(
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: _writeNote,
+          onTap: closed ? _openNote : _writeNote,
           child: Container(
             height: size.room,
             width: double.infinity,
@@ -1726,11 +1741,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 : null,
             child: Padding(
               padding: EdgeInsets.only(top: size.above, bottom: size.below),
-              child: Scrollbar(
-                controller: _noteScroll,
-                thumbVisibility: true, // shows that there is more to read
+              child: _noteSides(
+                closed: closed,
+                marked: marked,
+                open: open,
                 child: SingleChildScrollView(
                   controller: _noteScroll,
+                  physics: closed ? const NeverScrollableScrollPhysics() : null,
                   padding: EdgeInsets.only(left: _noteLeft, right: _noteRight),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1746,25 +1763,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
+                          key: _openingKey,
                           style: style,
+                          maxLines: closed ? 1 : null,
+                          overflow: closed ? TextOverflow.ellipsis : null,
                         ),
                       SizedBox(
                         key: _noteFieldKey, // the same field with and without an opening above it
                         height: noNote ? 0 : null,
-                        child: TextField(
-                          controller: _noteController,
-                          focusNode: _noteFocus,
-                          readOnly: !_noteReady,
-                          maxLines: null, // as many as it needs: the box scrolls
-                          scrollPhysics: const NeverScrollableScrollPhysics(),
-                          scrollPadding: EdgeInsets.zero, // the line with the cursor, no more: the box is low
-                          keyboardType: TextInputType.multiline,
-                          textCapitalization: TextCapitalization.sentences,
-                          onChanged: _noteEdited,
-                          onTapOutside: (_) => _noteFocus.unfocus(),
-                          style: style,
-                          // no hint text: an empty note stays empty
-                          decoration: const InputDecoration.collapsed(hintText: null),
+                        child: IgnorePointer(
+                          ignoring: closed, // the tap opens the box
+                          child: TextField(
+                            controller: _noteController,
+                            focusNode: _noteFocus,
+                            readOnly: !_noteReady,
+                            maxLines: null, // as many as it needs: the box scrolls
+                            scrollPhysics: const NeverScrollableScrollPhysics(),
+                            scrollPadding: EdgeInsets.zero, // the line with the cursor, no more: the box is low
+                            keyboardType: TextInputType.multiline,
+                            textCapitalization: TextCapitalization.sentences,
+                            onChanged: _noteEdited,
+                            onTapOutside: (_) => _noteFocus.unfocus(),
+                            style: style,
+                            // no hint text: an empty note stays empty
+                            decoration: const InputDecoration.collapsed(hintText: null),
+                          ),
                         ),
                       ),
                     ],
@@ -1779,6 +1802,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   final _noteFieldKey = GlobalKey();
+  final _openingKey = GlobalKey();
+
+  /// Right of the note box's text: the scroll bar; on short screens the mark
+  /// of a note, or in the opened box the button that closes it.
+  Widget _noteSides({required bool closed, required bool marked, required bool open, required Widget child}) => Row(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Expanded(
+        child: Scrollbar(
+          controller: _noteScroll,
+          thumbVisibility: !closed, // shows that there is more to read
+          child: child,
+        ),
+      ),
+      if (marked)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Icon(
+            Icons.sticky_note_2_outlined,
+            size: 20,
+            color: _mode.color,
+            semanticLabel: 'This position has a note',
+          ),
+        ),
+      if (open)
+        Align(
+          alignment: Alignment.bottomRight,
+          child: IconButton(tooltip: 'Close', icon: const Icon(Icons.expand_less), onPressed: _closeNote),
+        ),
+    ],
+  );
+
+  /// Short screens, where the note box has one line: it is open over the book
+  /// strip and the buttons, until it is closed (its button, Back), writing in
+  /// it ends or another position is shown.
+  bool _noteOpen = false;
+
+  /// The note box is on the screen.
+  bool get _noteShown => _activeBook != null && !_opening && !_startSync && _transpositions == null;
+
+  /// Opens the one-line note box. With a note it is there to read, without one
+  /// it is written at once.
+  void _openNote() {
+    Diagnostics.log('Open the note box');
+    setState(() => _noteOpen = true);
+    if (_noteController.text.isEmpty) _writeNote();
+  }
+
+  void _closeNote() {
+    _noteFocus.unfocus();
+    setState(() => _noteOpen = false);
+    if (_noteScroll.hasClients) _noteScroll.jumpTo(0);
+  }
 
   /// A tap in the box beside the note's text: writes on at its end.
   void _writeNote() {
@@ -2307,7 +2383,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final (orders, truncated) = await find();
       if (!mounted) return;
-      setState(() => _transpositions = (orders: orders, truncated: truncated));
+      setState(() {
+        _noteOpen = false;
+        _transpositions = (orders: orders, truncated: truncated);
+      });
       if (_transpositionScroll.hasClients) _transpositionScroll.jumpTo(0);
     } catch (error) {
       _message('Could not find the transpositions: $error');
@@ -3376,11 +3455,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // then the transposition area. With nothing open, Back leaves the app
       // (the screen is saved and comes back at the next start). Dialogs and
       // bottom sheets are routes of their own and close with Back anyway.
-      canPop: !_menuOpen && _transpositions == null,
+      canPop: !_menuOpen && _transpositions == null && !_noteOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_menuOpen) {
           _menuBack();
+        } else if (_noteOpen) {
+          _closeNote();
         } else {
           _closeTranspositions();
         }
@@ -3433,36 +3514,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _ui.invokeMethod('excludeGestures', rects).catchError((_) => null);
   }
 
-  /// On tablets and opened foldables the app keeps a phone's width, centred.
-  static const _maxContentWidth = 480.0;
+  /// A phone's width: wider screens (tablets, opened foldables) are used only
+  /// as far as the roomiest rows still fit around the board; centred.
+  static const _phoneWidth = 480.0;
 
-  /// The sizes of the screen in use, chosen by [_adaptive].
-  _Layout _layout = _Layout.regular;
-  double? _room; // the height beside the board, without the keyboard
+  /// The board is as wide as the screen; only where there is no room for the
+  /// lowest rows beside it (split screen) it gets smaller, down to this.
+  static const _smallestBoard = 160.0;
 
-  /// The screen, fitted to the room there is. The board always takes the
-  /// full width and the two rows of buttons keep their size (48 dp): the
-  /// rows between them give way (roomy, regular, compact). Only when even
-  /// the compact rows don't fit (split screen, very large display size) does
-  /// the whole screen scroll.
+  double? _fullHeight; // the screen's height, without the keyboard
+
+  /// The screen, fitted to the room there is (see [_Layout]), so that nothing
+  /// is cut off and nothing has to scroll.
   Widget _adaptive(BoxConstraints constraints) {
-    final width = constraints.maxWidth.clamp(0.0, _maxContentWidth);
-    final board = width;
     // The keyboard of the note box takes room only for a while: the sizes
     // stay, and the screen scrolls the note box into view instead.
-    if (_room == null || View.of(context).viewInsets.bottom == 0) {
-      _room = constraints.maxHeight - board;
-      _layout = _Layout.fit(_room!);
-    }
-    final layout = _layout;
-    final noteRoom = math.max(_room! - layout.rows, _Layout.noteOneLine);
-    var note = _noteSize(noteRoom);
-    // short screens: while the note box is in use the book strip makes room
-    // for more lines
-    final writing = note.lines == 1 && _noteFocus.hasFocus;
-    if (writing) note = _noteSize(noteRoom + layout.strip);
-    final height = layout.rows - (writing ? layout.strip : 0) + note.room + board;
-    final tooLow = height > constraints.maxHeight;
+    if (_fullHeight == null || View.of(context).viewInsets.bottom == 0) _fullHeight = constraints.maxHeight;
+    final full = _fullHeight!;
+    final oneLine = _noteSize(0).text + 6;
+    final width = math.min(constraints.maxWidth, math.max(_phoneWidth, full - _Layout.roomyHeight));
+    final board = math.min(width, math.max(full - _Layout.lowest.rows - oneLine, _smallestBoard));
+    final room = full - board;
+    final layout = _Layout.fit(room, oneLine);
+    var note = _noteSize(math.max(room - layout.rows, oneLine));
+    // one line only: a tap opens the box over the book strip and the buttons
+    final single = note.lines == 1;
+    final noteOpen = single && _noteOpen && _noteShown;
+    final height = layout.rows + note.room + board;
+    if (noteOpen) note = _noteSize(height - board - layout.status - layout.notation, open: true);
+    final tooLow = height > constraints.maxHeight + 0.01;
     final content = Center(
       child: SizedBox(
         width: width,
@@ -3500,10 +3580,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         if (_startSync || _opening && _syncState == _SyncState.syncing)
                           _syncBox(note)
                         else if (_activeBook != null && !_opening)
-                          _noteBox(note),
+                          _noteBox(note, single: single, open: noteOpen),
                         const Spacer(),
                       ],
-                      if (_transpositions != null)
+                      if (noteOpen)
+                        const SizedBox.shrink()
+                      else if (_transpositions != null)
                         Expanded(child: _transpositionPanel())
                       else if (_opening || _startSync)
                         SizedBox(
@@ -3531,8 +3613,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             ),
                           ),
                         )
-                      else if (writing)
-                        const SizedBox.shrink()
                       else if (_trainMode)
                         _trainPanel(layout.strip, layout.stripFont)
                       else
@@ -3564,8 +3644,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            // the transposition area covers the buttons too
-            if (_transpositions == null) _buttons(),
+            // the transposition area and the opened note box cover the buttons too
+            if (_transpositions == null && !noteOpen) _buttons(layout),
           ],
         ),
       ),
@@ -3577,13 +3657,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return SingleChildScrollView(physics: tooLow ? null : const NeverScrollableScrollPhysics(), child: content);
   }
 
-  /// Three rows of big buttons in a grid of four, menu, back and forward
+  /// Two rows of big buttons in a grid of four, menu, back and forward
   /// nearest the thumb:
-  ///   -  -  edit weight  delete     (in build mode; transpositions: the mark in the notation line)
   ///   engine  star  |<  >|
   ///   menu  play  <  >
+  /// On the lowest screens one row:
+  ///   menu  play  engine  star  |<  <  >  >|
   /// Each button shows its touch area as an anthracite rounded field.
-  Widget _buttons() {
+  Widget _buttons(_Layout layout) {
+    final oneRow = layout.buttonRows == 1;
     // train mode: the move buttons start training anew
     final train = _trainMode;
     final atStart = _ply == 0;
@@ -3615,11 +3697,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Widget button(Widget icon, String tooltip, VoidCallback? onPressed, {Color? color, bool keepsMenu = false}) =>
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.all(4),
+            padding: EdgeInsets.all(layout.buttonGap),
             child: SizedBox(
-              height: _Layout.button - 8,
+              height: _Layout.button,
               child: IconButton(
-                iconSize: _Layout.icon,
+                iconSize: oneRow ? 26 : 28,
+                padding: EdgeInsets.zero,
                 tooltip: tooltip,
                 icon: icon,
                 style: IconButton.styleFrom(
@@ -3640,64 +3723,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           ),
         );
+    final engine = button(
+      // off an outline, on the same shape filled
+      Glow(on: _engineOn, child: ImageIcon(AssetImage(_engineOn ? 'assets/engine_on.png' : 'assets/engine.png'))),
+      _engineOn ? 'Engine off' : 'Engine on',
+      _toggleEngine,
+      color: _engineOn ? lime : null,
+    );
+    // the star of the move that led here: on a star line lime and glowing, as
+    // the buttons that are switched on; solid on the starred move itself
+    final star = button(
+      Glow(on: starLit, child: Icon(_star.own ? Icons.star : Icons.star_border)),
+      _star.own ? 'Remove Star' : 'Star This Move',
+      canStar ? _toggleStar : null,
+      color: starLit ? lime : null,
+    );
+    final start = button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0));
+    final end = button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length));
+    final menu = button(
+      Glow(on: _menuOpen, child: const Icon(Icons.menu)),
+      _menuOpen ? 'Close Menu' : 'Menu',
+      _toggleMenu,
+      color: _menuOpen ? lime : null,
+      keepsMenu: true,
+    );
+    final play = train
+        // the hint: arrows for the user's book moves
+        ? button(
+            Glow(on: _hint, child: const Icon(Icons.question_mark)),
+            _hint ? 'Hide Hint' : 'Hint',
+            _yourTurn ? _toggleHint : null,
+            color: _hint ? lime : null,
+          )
+        : button(
+            Glow(on: _autoplay != null, child: Icon(_autoplay != null ? Icons.pause : Icons.play_arrow)),
+            _autoplay != null ? 'Pause' : 'Play Current Line',
+            _line.isEmpty ? null : _togglePlayLine,
+            color: _autoplay != null ? lime : null,
+          );
+    final previous = button(const Icon(Icons.chevron_left), 'Back', atStart ? null : () => go(back()));
+    final next = button(const Icon(Icons.chevron_right), 'Forward', atEnd ? null : () => go(forward()));
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      padding: EdgeInsets.all(layout.buttonGap),
       child: Column(
         children: [
-          Row(
-            children: [
-              button(
-                // off an outline, on the same shape filled
-                Glow(
-                  on: _engineOn,
-                  child: ImageIcon(AssetImage(_engineOn ? 'assets/engine_on.png' : 'assets/engine.png')),
-                ),
-                _engineOn ? 'Engine off' : 'Engine on',
-                _toggleEngine,
-                color: _engineOn ? lime : null,
-              ),
-              // the star of the move that led here: solid (starred), golden
-              // and hollow (on a star line), white on grey (neither)
-              // on a star line: lime and glowing, as the buttons that are
-              // switched on; solid on the starred move itself
-              button(
-                Glow(on: starLit, child: Icon(_star.own ? Icons.star : Icons.star_border)),
-                _star.own ? 'Remove Star' : 'Star This Move',
-                canStar ? _toggleStar : null,
-                color: starLit ? lime : null,
-              ),
-              button(const Icon(Icons.first_page), 'Start', atStart ? null : () => go(0)),
-              button(const Icon(Icons.last_page), 'End', atEnd ? null : () => go(_line.length)),
-            ],
-          ),
-          Row(
-            children: [
-              button(
-                Glow(on: _menuOpen, child: const Icon(Icons.menu)),
-                _menuOpen ? 'Close Menu' : 'Menu',
-                _toggleMenu,
-                color: _menuOpen ? lime : null,
-                keepsMenu: true,
-              ),
-              if (train)
-                // the hint: arrows for the user's book moves
-                button(
-                  Glow(on: _hint, child: const Icon(Icons.question_mark)),
-                  _hint ? 'Hide Hint' : 'Hint',
-                  _yourTurn ? _toggleHint : null,
-                  color: _hint ? lime : null,
-                )
-              else
-                button(
-                  Glow(on: _autoplay != null, child: Icon(_autoplay != null ? Icons.pause : Icons.play_arrow)),
-                  _autoplay != null ? 'Pause' : 'Play Current Line',
-                  _line.isEmpty ? null : _togglePlayLine,
-                  color: _autoplay != null ? lime : null,
-                ),
-              button(const Icon(Icons.chevron_left), 'Back', atStart ? null : () => go(back())),
-              button(const Icon(Icons.chevron_right), 'Forward', atEnd ? null : () => go(forward())),
-            ],
-          ),
+          if (oneRow)
+            Row(children: [menu, play, engine, star, start, previous, next, end])
+          else ...[
+            Row(children: [engine, star, start, end]),
+            Row(children: [menu, play, previous, next]),
+          ],
         ],
       ),
     );
@@ -3751,54 +3826,75 @@ enum _SyncState {
 /// What train mode shows below the board for a moment.
 enum _Feedback { complete, joined, again, otherMove, roundDone, noMoves }
 
-/// The sizes of the rows around the board. The board is always as wide as
-/// the screen and the buttons keep their size; the rows between them come
-/// in three sizes, the roomiest that fits is used, and what is left over
-/// goes to the note box below the board ([_NoteSize]).
+/// The sizes of the rows around the board, from tall to short screens. The
+/// roomiest that fits is used, and what is left over goes to the note box
+/// below the board ([_NoteSize]). Room is given up in this order: large rows,
+/// the note box down to one line, the gaps between the buttons, and last the
+/// second row of buttons. The buttons always stay 48 dp high.
+/// Pinned down by test/layout_test.dart, which also draws each screen.
 class _Layout {
   const _Layout({
     required this.status,
     required this.notation,
     required this.notationFont,
-    required this.gap,
     required this.strip,
     required this.stripFont,
+    this.buttonRows = 2,
+    this.buttonGap = 4,
   });
 
   final double status; // status line
   final double notation; // notation line above the board
   final double notationFont;
-  final double gap; // more room for the note box
   final double strip; // book strip
   final double stripFont;
+  final int buttonRows; // two rows of four, or one of eight
+  final double buttonGap; // around each button, and around them all
 
-  /// A row of buttons: a 48 dp button and its margins.
-  static const button = 56.0;
-  static const icon = 28.0;
+  /// A button's height: Android's least size for a finger.
+  static const button = 48.0;
 
-  /// The two rows of buttons and their padding.
-  static const buttons = 2 * button + 8;
-
-  /// The least room for the note box: with two lines, and on short screens
-  /// (e.g. 360 dp wide phones with three-button navigation) with one.
-  static const noteTwoLines = 66.0;
-  static const noteOneLine = 46.0;
+  double get buttons => buttonRows * (button + 2 * buttonGap) + 2 * buttonGap;
 
   /// The height of everything but the board and the note box.
   double get rows => status + notation + buttons + strip;
 
-  /// Tall phones (e.g. 20:9 ones with gesture navigation).
-  static const roomy = _Layout(status: 56, notation: 72, notationFont: 28, gap: 12, strip: 72, stripFont: 28);
+  /// Tall phones (e.g. 20:9 ones with gesture navigation): only with room for
+  /// three lines in the note box.
+  static const roomy = _Layout(status: 56, notation: 72, notationFont: 28, strip: 72, stripFont: 28);
+  static const roomyHeight = 398.0;
 
-  /// Most phones.
-  static const regular = _Layout(status: 56, notation: 56, notationFont: 22, gap: 4, strip: 56, stripFont: 22);
+  /// Most phones, with two or three lines.
+  static const regular = _Layout(status: 56, notation: 56, notationFont: 22, strip: 56, stripFont: 22);
+  static const regularHeight = 358.0;
 
-  /// Lower screens: slim rows.
-  static const compact = _Layout(status: 48, notation: 44, notationFont: 20, gap: 0, strip: 48, stripFont: 20);
+  /// The note box may have one line only.
+  static const lower = [
+    // lower screens: slim rows
+    _Layout(status: 48, notation: 44, notationFont: 20, strip: 48, stripFont: 20),
+    // slimmer, and the buttons close together
+    _Layout(status: 40, notation: 36, notationFont: 18, strip: 44, stripFont: 18, buttonGap: 1),
+    lowest,
+  ];
 
-  /// The roomiest layout whose rows fit [room], the height beside the board.
-  static _Layout fit(double room) =>
-      [roomy, regular].firstWhere((l) => l.rows + l.gap + noteTwoLines <= room, orElse: () => compact);
+  /// E.g. 16:9 phones with three-button navigation: all buttons in one row.
+  static const lowest = _Layout(
+    status: 40,
+    notation: 36,
+    notationFont: 18,
+    strip: 44,
+    stripFont: 18,
+    buttonRows: 1,
+    buttonGap: 1,
+  );
+
+  /// The roomiest layout that fits [room], the height beside the board, with
+  /// at least [oneLine] for the note box.
+  static _Layout fit(double room, double oneLine) {
+    if (room >= roomyHeight) return roomy;
+    if (room >= regularHeight) return regular;
+    return lower.firstWhere((l) => l.rows + oneLine <= room, orElse: () => lowest);
+  }
 }
 
 /// The note box: it fills the [room] between the board and the book strip,
