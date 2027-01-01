@@ -8,8 +8,9 @@
 //
 // As in the notation line above the board, the window stands still in the
 // middle and is only as wide as the move in it; the moves sit close
-// together, so as many as possible are in view. After a swipe the strip
-// settles with the nearest move in the window.
+// together, so as many as possible are in view. When the finger is lifted,
+// the strip never rests between two moves: a move whose first letter has
+// reached the window slides all the way in.
 //
 // In front of the first move is one empty slot: the moves can be slid one
 // step to the right, then the window is empty and the board shows no book
@@ -92,7 +93,11 @@ class _BookStripState extends State<BookStrip> {
   final _emptyKey = GlobalKey();
   int _current = 0; // the move in the window, or _empty
   Rect? _window; // its text's box in the row, widened by the frame margin
-  bool _settling = false;
+
+  final _fingers = <int>{}; // the pointers that are on the strip
+  bool _peeking = false;
+  int _direction = 0; // of the last slide: 1 to later moves, -1 to earlier ones
+  double _turn = 0; // the furthest offset reached in that direction
 
   @override
   void initState() {
@@ -138,6 +143,10 @@ class _BookStripState extends State<BookStrip> {
       if (center && rect != null && _scroll.hasClients && (_scroll.offset - rect.center.dx).abs() > 0.5) {
         _scroll.jumpTo(rect.center.dx.clamp(_scroll.position.minScrollExtent, _scroll.position.maxScrollExtent));
       }
+      if (center && _scroll.hasClients) {
+        _direction = 0;
+        _turn = _scroll.offset;
+      }
     });
   }
 
@@ -151,7 +160,9 @@ class _BookStripState extends State<BookStrip> {
     if (empty == null || first == null) return;
     final target = first.center.dx - (first.center.dx - empty.center.dx) * 0.45;
     widget.onPeek?.call();
+    _peeking = true;
     await _scroll.animateTo(target, duration: const Duration(milliseconds: 350), curve: Curves.easeInOut);
+    _peeking = false;
   }
 
   void _slideTo(int i) {
@@ -189,29 +200,67 @@ class _BookStripState extends State<BookStrip> {
 
   bool _onScroll(ScrollNotification notification) {
     if (notification is ScrollUpdateNotification) {
+      _trackDirection();
       final nearest = _nearest();
       if (nearest != _current) {
         setState(() => _current = nearest);
         widget.onSelected(nearest == _empty ? null : nearest);
         _afterLayout();
       }
-    } else if (notification is ScrollEndNotification && !_settling) {
-      // the swipe has stopped: put the nearest move exactly into the window
-      final rect = _rectOf(_current);
-      if (rect != null && (rect.center.dx - _scroll.offset).abs() > 0.5) {
-        _settling = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !_scroll.hasClients) {
-            _settling = false;
-            return;
-          }
-          _scroll.animateTo(rect.center.dx, duration: _settle, curve: Curves.easeOut).whenComplete(() {
-            _settling = false;
-          });
-        });
-      }
+    } else if (notification is ScrollEndNotification) {
+      _settleSoon(peek: _peeking);
     }
     return false;
+  }
+
+  /// A finger trembles when it is lifted: only a clear move back counts as a
+  /// change of direction.
+  void _trackDirection() {
+    const tremble = 4.0;
+    final offset = _scroll.offset;
+    final ahead = (offset - _turn) * _direction;
+    if (_direction == 0 || ahead < -tremble) {
+      if (offset != _turn) _direction = offset > _turn ? 1 : -1;
+      _turn = offset;
+    } else if (ahead > 0) {
+      _turn = offset;
+    }
+  }
+
+  /// The move to put into the window when the strip is let go: the one that
+  /// is sliding in, as soon as its text reaches the window, or else the
+  /// nearest one.
+  int _landing() {
+    final next = _current + _direction;
+    final window = _rectOf(_current);
+    if (_direction == 0 || next < (widget.emptySlot ? _empty : 0) || next >= widget.moves.length) return _current;
+    final rect = _rectOf(next);
+    if (window == null || rect == null) return _current;
+    final text = rect.deflate(_frameMargin);
+    final half = window.width / 2;
+    final entered = _direction > 0 ? text.left < _scroll.offset + half : text.right > _scroll.offset - half;
+    return entered ? next : _current;
+  }
+
+  /// Once the strip stands still and no finger is on it: puts a move exactly
+  /// into the window. After a [peek] that is the move that was there.
+  void _settleSoon({bool peek = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || _fingers.isNotEmpty) return;
+      final position = _scroll.position;
+      if (position.isScrollingNotifier.value) return; // its end comes here again
+      final current = _rectOf(_current);
+      if (current == null || (current.center.dx - position.pixels).abs() <= 0.5) return;
+      _slideTo(peek ? _current : _landing());
+    });
+    // a strip let go at rest draws nothing new: without this, the callback
+    // would wait for the next change on the screen
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _fingerUp(PointerEvent event) {
+    _fingers.remove(event.pointer);
+    _settleSoon();
   }
 
   @override
@@ -255,62 +304,67 @@ class _BookStripState extends State<BookStrip> {
           LayoutBuilder(
             builder: (context, constraints) => NotificationListener<ScrollNotification>(
               onNotification: _onScroll,
-              child: SingleChildScrollView(
-                controller: _scroll,
-                physics: _StripPhysics(_flickTarget),
-                scrollDirection: Axis.horizontal,
-                // half the strip on both sides: the first and the last move
-                // can come into the window
-                padding: EdgeInsets.symmetric(horizontal: constraints.maxWidth / 2),
-                child: Center(
-                  child: Row(
-                    key: _rowKey,
-                    children: [
-                      if (widget.emptySlot)
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _slideTo(_empty),
-                          child: SizedBox(
-                            height: widget.height,
-                            child: Padding(
-                              padding: const EdgeInsets.only(left: _movePadding, right: _movePadding + _emptyGap),
-                              child: Center(
-                                child: _EmptySlot(
-                                  key: _emptyKey,
-                                  fontSize: widget.fontSize,
-                                  height: widget.frameHeight,
+              child: Listener(
+                onPointerDown: (event) => _fingers.add(event.pointer),
+                onPointerUp: _fingerUp,
+                onPointerCancel: _fingerUp,
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  physics: _StripPhysics(_flickTarget),
+                  scrollDirection: Axis.horizontal,
+                  // half the strip on both sides: the first and the last move
+                  // can come into the window
+                  padding: EdgeInsets.symmetric(horizontal: constraints.maxWidth / 2),
+                  child: Center(
+                    child: Row(
+                      key: _rowKey,
+                      children: [
+                        if (widget.emptySlot)
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _slideTo(_empty),
+                            child: SizedBox(
+                              height: widget.height,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: _movePadding, right: _movePadding + _emptyGap),
+                                child: Center(
+                                  child: _EmptySlot(
+                                    key: _emptyKey,
+                                    fontSize: widget.fontSize,
+                                    height: widget.frameHeight,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      for (var i = 0; i < widget.moves.length; i++)
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => widget.onPlay(widget.moves[i]),
-                          onLongPress: widget.onLongPress == null ? null : () => widget.onLongPress!(widget.moves[i]),
-                          child: SizedBox(
-                            height: widget.height,
-                            child: Stack(
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: _movePadding),
-                                  child: Center(
-                                    child: _MoveText(
-                                      key: _moveKeys[i],
-                                      move: widget.moves[i],
-                                      fontSize: widget.fontSize,
-                                      // only the move in the window is lime and bold
-                                      current: i == _current,
-                                      showMastery: widget.showMastery,
+                        for (var i = 0; i < widget.moves.length; i++)
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => widget.onPlay(widget.moves[i]),
+                            onLongPress: widget.onLongPress == null ? null : () => widget.onLongPress!(widget.moves[i]),
+                            child: SizedBox(
+                              height: widget.height,
+                              child: Stack(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: _movePadding),
+                                    child: Center(
+                                      child: _MoveText(
+                                        key: _moveKeys[i],
+                                        move: widget.moves[i],
+                                        fontSize: widget.fontSize,
+                                        // only the move in the window is lime and bold
+                                        current: i == _current,
+                                        showMastery: widget.showMastery,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
