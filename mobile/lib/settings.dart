@@ -61,6 +61,22 @@ class Settings {
   bool get bookArrow => _prefs.getBool('book_arrow') ?? true;
   set bookArrow(bool v) => _prefs.setBool('book_arrow', v);
 
+  /// Settings > Engine: how many of the engine's moves get an arrow, and its
+  /// seconds of thinking per position (otb.py: ENGINE_LINES, ENGINE_SECONDS).
+  static const engineLinesChoices = [1, 2, 3];
+  static const engineSecondsChoices = [2, 4, 6, 8, 10, 12];
+
+  int _choice(String key, List<int> values, int fallback) {
+    final value = _prefs.getInt(key);
+    return values.contains(value) ? value! : fallback;
+  }
+
+  int get engineLines => _choice('engine_lines', engineLinesChoices, 1);
+  set engineLines(int v) => _prefs.setInt('engine_lines', v);
+
+  int get engineSeconds => _choice('engine_seconds', engineSecondsChoices, 4);
+  set engineSeconds(int v) => _prefs.setInt('engine_seconds', v);
+
   /// The two books, one per side: the app's own copy of each file and its
   /// original name. [activeBook] is the side whose book is open.
   String? bookPath(BookSide side) => _prefs.getString('${side.name}_book_path');

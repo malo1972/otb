@@ -4,15 +4,18 @@
 // shapes, in the look of the arrows on lichess.org (chessground, the
 // TypeScript one: draw.ts / svg.ts): a line with a round start, a head four
 // line widths wide, see-through as a whole. The arrows are painted in list
-// order, so the book's green arrow can lie on top of the engine's blue one.
+// order, so the book's lime arrow can lie on top of the engine's blue one.
 
 import 'dart:math' as math;
 
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/widgets.dart';
 
-/// Lichess's green brush (#15781B) at the board's shape opacity (0.6).
-const lichessGreen = BoardArrowStyle(color: Color(0xFF15781B), opacity: 0.6, width: 10 / 64);
+import 'main.dart' show lime;
+
+/// The book moves: the app's lime, not see-through, so it is the same lime as
+/// everywhere else; thinner than Lichess's arrows (10/64).
+const bookArrowStyle = BoardArrowStyle(color: lime, opacity: 1, width: 7 / 64);
 
 /// Lichess's pale blue brush (#003088, 0.4) at the shape opacity (0.6).
 const lichessPaleBlue = BoardArrowStyle(color: Color(0xFF003088), opacity: 0.24, width: 15 / 64);
@@ -30,10 +33,11 @@ class BoardArrowStyle {
 }
 
 class BoardArrow {
-  const BoardArrow({required this.style, required this.move});
+  const BoardArrow({required this.style, required this.move, this.scale = 1});
 
   final BoardArrowStyle style;
   final NormalMove move;
+  final double scale; // of the style's width
 }
 
 /// Paints [arrows] over a board of [size] seen from [orientation]; touches
@@ -75,7 +79,7 @@ class _ArrowsPainter extends CustomPainter {
     for (final arrow in arrows) {
       if (arrow.move.from == arrow.move.to) continue;
       final style = arrow.style;
-      final lineWidth = style.width * square;
+      final lineWidth = style.width * arrow.scale * square;
       final from = center(arrow.move.from);
       final target = center(arrow.move.to);
       final angle = math.atan2(target.dy - from.dy, target.dx - from.dx);
@@ -115,7 +119,7 @@ class _ArrowsPainter extends CustomPainter {
   static bool _same(List<BoardArrow> a, List<BoardArrow> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (a[i].style != b[i].style || a[i].move != b[i].move) return false;
+      if (a[i].style != b[i].style || a[i].move != b[i].move || a[i].scale != b[i].scale) return false;
     }
     return true;
   }

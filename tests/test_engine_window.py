@@ -14,18 +14,23 @@ import tests.adapters  # noqa: F401  (the QApplication)
 import otb
 import otb_core as fmt
 
+otb_engine_worker = otb.EngineWorker  # the real one: the tests put a stand-in there
+
 
 class FakeWorker(QObject):
-    best_move_found = pyqtSignal(object, object)
+    moves_found = pyqtSignal(object, object)
     evaluation_updated = pyqtSignal(object, str)
     error = pyqtSignal(str)
 
     def __init__(self, _path):
         super().__init__()
         self.board = None
+        self.lines = self.seconds = None
+        self.starts = 0
 
     def start(self, board):
         self.board = board.copy()
+        self.starts += 1
 
     def stop(self):
         pass
@@ -35,7 +40,7 @@ class FakeWorker(QObject):
     def say(self, san, text, board=None):
         board = board or self.board
         self.evaluation_updated.emit(board, text)
-        self.best_move_found.emit(board, board.parse_san(san))
+        self.moves_found.emit(board, [(board.parse_san(san), 0.1)])
 
 
 class EngineWindowTest(unittest.TestCase):
@@ -77,6 +82,53 @@ class EngineWindowTest(unittest.TestCase):
         self.assertFalse(w.engine_active)
         self.assertFalse(w.eval_field.isVisible())
         self.assertEqual(self.line(), ["e2e4"])
+
+    def test_the_better_the_move_the_thicker_its_arrow(self):
+        w = self.w
+        self.click(w.engine_toggle)
+        e4, d4, a4 = (w.board.parse_san(san) for san in ("e4", "d4", "a4"))
+        w.engine_worker.moves_found.emit(w.board.copy(), [(e4, 0.1), (d4, 0.0), (a4, -0.5)])
+        self.assertEqual(w.board_widget.engine_arrows,
+                         [(chess.E2, chess.E4, 1.0), (chess.D2, chess.D4, 0.75), (chess.A2, chess.A4, 0.15)])
+        self.click(w.eval_field)  # plays the best one
+        self.assertEqual(self.line(), ["e2e4"])
+        self.assertEqual(w.board_widget.engine_arrows, [])
+
+    def test_winning_chances(self):
+        """As Lichess: the same for a piece up or a mate near the end of the scale."""
+        score = otb.chess.engine
+        self.assertEqual(otb.winning_chances(score.Cp(0)), 0)
+        self.assertAlmostEqual(otb.winning_chances(score.Cp(100)), 0.182, 3)
+        self.assertEqual(otb.winning_chances(score.Cp(5000)), otb.winning_chances(score.Cp(1000)))
+        self.assertGreater(otb.winning_chances(score.Mate(1)), otb.winning_chances(score.Mate(9)))
+        self.assertGreater(otb.winning_chances(score.Mate(30)), otb.winning_chances(score.Cp(900)))
+        self.assertLess(otb.winning_chances(score.Mate(0)), -0.95)  # mated
+
+    def test_a_move_that_moved_up_counts_once(self):
+        e4, d4, c4 = (chess.Board().parse_san(san) for san in ("e4", "d4", "c4"))
+        # the new depth's first choice is the last depth's second
+        ranked = otb_engine_worker._ranked({1: (d4, 0.2), 2: (d4, 0.1), 3: (c4, 0.0)})
+        self.assertEqual(ranked, [(d4, 0.2), (c4, 0.0)])
+        self.assertEqual(otb_engine_worker._ranked({2: (d4, 0.1), 1: (e4, 0.2)}), [(e4, 0.2), (d4, 0.1)])
+
+    def test_the_engine_menu(self):
+        w = self.w
+        self.assertEqual([a.text() for a in w.menuBar().actions()], ["File", "View", "Search", "Engine", "Help"])
+        menu = w.menuBar().actions()[3].menu()
+        lines, seconds = (action.defaultWidget().slider for action in menu.actions())
+        before = w.engine_lines, w.engine_seconds
+        self.addCleanup(lambda: (w._set_engine_lines(before[0]), w._set_engine_seconds(before[1])))
+        self.assertEqual(before, (1, 4))
+        lines.setValue(2)  # engine off: only kept
+        self.click(w.engine_toggle)
+        worker = w.engine_worker
+        self.assertEqual((worker.lines, worker.seconds), (3, 4))
+        starts = worker.starts
+        seconds.setValue(5)  # the position is searched anew
+        self.assertEqual((worker.lines, worker.seconds, worker.starts), (3, 12, starts + 1))
+        again = otb.MainWindow(w.book.path)
+        self.addCleanup(again.close)
+        self.assertEqual((again.engine_lines, again.engine_seconds), (3, 12))
 
     def test_late_news_about_the_position_before_is_ignored(self):
         w = self.w

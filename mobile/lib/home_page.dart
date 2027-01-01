@@ -30,9 +30,9 @@ import 'notation_line.dart';
 import 'path_icon.dart';
 import 'settings.dart';
 
-/// Arrows as on lichess.org: green for the book move in the strip's window
-/// (drawn on top), pale blue for the engine's best move.
-const _bookArrow = lichessGreen;
+/// Arrows shaped as on lichess.org: lime for the book move in the strip's
+/// window (drawn on top), pale blue for the engine's moves.
+const _bookArrow = bookArrowStyle;
 const _engineArrow = lichessPaleBlue;
 
 /// A board in two plain colours, with the blue board's highlights.
@@ -142,7 +142,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Engine? _engine;
   bool _engineOn = false;
-  NormalMove? _engineMove; // best move so far for the position shown
+  List<EngineMove> _engineMoves = const []; // best moves so far for the position shown
   String? _evaluation; // "+0.35", White's point of view
 
   // View mode: explore the book, nothing is saved. Build mode (red board):
@@ -345,7 +345,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Diagnostics.log('Engine ${_engineOn ? 'off' : 'on'}: ${_diagnosticStatus()}');
     setState(() {
       _engineOn = !_engineOn;
-      _engineMove = null;
+      _engineMoves = const [];
       _evaluation = null;
     });
     if (_engineOn) {
@@ -359,24 +359,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// arrow), as if the user had made it on the board. Nothing yet for the
   /// position shown: does nothing.
   void _playEngineMove() {
-    final move = _engineMove;
+    final move = _engineMoves.firstOrNull?.move;
     if (_engineOn && _autoplay == null && move != null) _play(move);
   }
 
   Future<void> _analyse() async {
     setState(() {
-      _engineMove = null;
+      _engineMoves = const [];
       _evaluation = null;
     });
-    _engine ??= Engine((move, evaluation) {
+    _engine ??= Engine((moves, evaluation) {
       if (!mounted || !_engineOn) return;
       setState(() {
-        _engineMove = move;
+        _engineMoves = moves;
         _evaluation = evaluation ?? _evaluation;
       });
     });
     try {
-      await _engine!.analyse(_line.sublist(0, _ply));
+      await _engine!.analyse(_line.sublist(0, _ply), lines: settings.engineLines, seconds: settings.engineSeconds);
     } catch (error, stack) {
       Diagnostics.record('Engine error', error, stack, prompt: false);
       setState(() => _engineOn = false);
@@ -2511,6 +2511,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _MenuPage.main => _mainItems(),
           _MenuPage.books => _bookItems(),
           _MenuPage.settings => _settingsItems(),
+          _MenuPage.engine => _engineItems(),
         },
       ),
     );
@@ -2554,7 +2555,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ListTile(
         leading: const Icon(Icons.settings_outlined),
         title: const Text('Settings'),
-        subtitle: const Text('Coordinates, speeds, book move arrow'),
+        subtitle: const Text('Coordinates, speeds, arrow, engine'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () => setState(() => _menuPage = _MenuPage.settings),
       ),
@@ -2578,12 +2579,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ];
   }
 
-  /// One step back in the menu: from a sub-page to the top level, from there out.
+  /// One step back in the menu: from a sub-page to the page above, from the top level out.
   void _menuBack() {
-    if (_menuPage == _MenuPage.main) {
+    final above = _menuPage.above;
+    if (above == null) {
       _closeMenu();
     } else {
-      setState(() => _menuPage = _MenuPage.main);
+      setState(() => _menuPage = above);
     }
   }
 
@@ -2850,7 +2852,92 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       value: settings.bookArrow,
       onChanged: (v) => setState(() => settings.bookArrow = v),
     ),
+    ListTile(
+      leading: const ImageIcon(AssetImage('assets/engine.png')),
+      title: const Text('Engine'),
+      subtitle: const Text('Engine lines, search time'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => setState(() => _menuPage = _MenuPage.engine),
+    ),
   ];
+
+  List<Widget> _engineItems() => [
+    ..._subPageHeader('Engine'),
+    _sliderItem(
+      'Multiple Engine Lines',
+      'How many of the best moves get an arrow: the better the move, the thicker',
+      '',
+      Settings.engineLinesChoices,
+      settings.engineLines,
+      (v) => settings.engineLines = v,
+    ),
+    const Divider(height: 1),
+    _sliderItem(
+      'Engine Search Time',
+      'How long the engine thinks about a position',
+      ' s',
+      Settings.engineSecondsChoices,
+      settings.engineSeconds,
+      (v) => settings.engineSeconds = v,
+    ),
+  ];
+
+  /// An engine setting: its name and value, a slider that stops at each of
+  /// [values], and the values under it. The position on the board is searched
+  /// anew once the slider is let go.
+  Widget _sliderItem(
+    String title,
+    String subtitle,
+    String unit,
+    List<int> values,
+    int current,
+    void Function(int) onChanged,
+  ) {
+    final hint = Theme.of(context).hintColor;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(title, style: const TextStyle(fontSize: 16))),
+              Text(
+                '$current$unit',
+                style: const TextStyle(fontSize: 16, color: lime, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          Text(subtitle, style: TextStyle(color: hint)),
+          Slider(
+            padding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
+            value: values.indexOf(current).toDouble(),
+            max: values.length - 1,
+            divisions: values.length - 1,
+            semanticFormatterCallback: (i) => '${values[i.round()]}$unit',
+            onChanged: (i) => setState(() => onChanged(values[i.round()])),
+            onChangeEnd: (_) {
+              if (_engineOn && _autoplay == null) _analyse();
+            },
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final v in values)
+                SizedBox(
+                  width: 24,
+                  child: Text(
+                    '$v',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: v == current ? lime : hint),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   // --- layout ----------------------------------------------------------
 
@@ -2869,11 +2956,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final selected = _selected < _bookMoves.length && !_trainMode && settings.bookArrow
         ? _bookMoves[_selected].move
         : null;
-    final engine = _engineOn ? _engineMove : null;
-    // the wide blue engine arrow below, the thin green book arrow on top: when
-    // both are the same move, the green line runs along the blue arrow
+    final engine = _engineOn ? _engineMoves : const <EngineMove>[];
+    final scales = engineArrowScales(engine);
+    // the wide blue engine arrows below (the best move's last, on top of the
+    // others), the thin lime book arrow on top: when both are the same move,
+    // the lime line runs along the blue arrow
     final arrows = [
-      if (engine != null) BoardArrow(style: _engineArrow, move: engine),
+      for (var i = engine.length - 1; i >= 0; i--)
+        BoardArrow(style: _engineArrow, move: engine[i].move, scale: scales[i]),
       if (selected != null) BoardArrow(style: _bookArrow, move: selected),
       // train mode, hint: every book move of the user
       if (_trainMode && _hint)
@@ -3401,7 +3491,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 }
 
 /// The pages of the menu panel.
-enum _MenuPage { main, books, settings }
+enum _MenuPage {
+  main(null),
+  books(main),
+  settings(main),
+  engine(settings);
+
+  const _MenuPage(this.above);
+  final _MenuPage? above;
+}
 
 /// The four modes, each with its board colour (see the colour schemes).
 enum _Mode {

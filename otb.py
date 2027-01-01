@@ -142,6 +142,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSizePolicy,
+    QSlider,
     QStatusBar,
     QStyle,
     QStyledItemDelegate,
@@ -176,7 +177,8 @@ NOTE_SAVE_DELAY_MS = 600  # a note is written this long after the last keystroke
 LIST_TRIM_CHARS = 3  # each list this many characters (of the list font) narrower than the panel width
 DRAG_THRESHOLD = 6  # px of mouse movement before a press counts as a drag
 
-# Engine best move, drawn like Lichess' pale blue engine arrow (#003088 at 24%).
+# The engine's moves, drawn like Lichess' pale blue engine arrow (#003088 at
+# 24%); the width is the best move's, see engine_arrow_scales for the others.
 # Sizes in squares: a shaft of 15/512 of the board with round ends, a head 4
 # shaft widths wide and 3 long, the shaft stopping 10/64 before the target
 # square's center so that the tip ends just past it.
@@ -190,6 +192,7 @@ ENGINE_ARROW_MARGIN = 10 / 64
 USER_SHAPE_COLOR = QColor(0x15, 0x78, 0x1B, 153)
 USER_ARROW_WIDTH = 10 / 512 * 8
 USER_CIRCLE_WIDTH = 4 / 64
+BOOK_ARROW_WIDTH = 7 / 512 * 8  # the book moves' arrows, in lime, as in the Android app
 DRAG_SOURCE_COLOR = "#ffff0088"       # semi-transparent yellow for start square (hovering)
 SELECTED_SQUARE_COLOR = "#14551e80"   # clicked start square: Lichess' translucent green, rgba(20, 85, 30, 0.5)
 APP_VERSION = "1.7.1"
@@ -597,24 +600,55 @@ def _migrate_old_settings() -> None:
 # and 1 thread/light hash per position to keep system load down.
 # --------------------------------------------------------------------------
 
+# The Engine menu: how many moves get an arrow, and the seconds of thinking per position
+ENGINE_LINES = (1, 2, 3)
+DEFAULT_ENGINE_LINES = 1
+ENGINE_SECONDS = (2, 4, 6, 8, 10, 12)
+DEFAULT_ENGINE_SECONDS = 4
+
+
+def winning_chances(score: chess.engine.Score) -> float:
+    """From -1 (lost) to 1 (won), for the side the score is for; as Lichess
+    (github.com/lichess-org/mobile, lib/src/model/common/eval.dart, GPL-3.0)."""
+    if score.is_mate():
+        mate = score.mate()
+        centipawns = (21 - min(10, abs(mate))) * 100
+        if mate < 0 or (mate == 0 and score != chess.engine.MateGiven):
+            centipawns = -centipawns
+    else:
+        centipawns = max(-1000, min(1000, score.score()))
+    return 2 / (1 + math.exp(-0.00368208 * centipawns)) - 1
+
+
+def engine_arrow_scales(chances: list[float]) -> list[float]:
+    """How wide each move's arrow is compared with the best (first) move's:
+    the more of the winning chances a move gives away, the thinner; as
+    Lichess (same file, computeBestMoveShapes)."""
+    def scale(loss: float) -> float:
+        return 0.15 if loss > 0.3 else min(1.0, 1 - 2.5 * loss)
+    return [scale(chances[0] - c) for c in chances]
+
+
 class EngineWorker(QObject):
     # Both with the position they are for: signals still queued when the
     # board moves on must not be taken for the new position.
-    best_move_found = pyqtSignal(object, object)  # chess.Board, chess.Move
+    moves_found = pyqtSignal(object, object)  # chess.Board, [(chess.Move, winning chances)], the best first
     evaluation_updated = pyqtSignal(object, str)  # chess.Board; e.g. "+0.35 (18)", "-1.20 (22)", "+M3 (30)" -- (search depth)
     error = pyqtSignal(str)
 
     def __init__(self, engine_path: str):
         super().__init__()
         self.engine_path = engine_path
+        self.lines = DEFAULT_ENGINE_LINES  # both for the next start
+        self.seconds = DEFAULT_ENGINE_SECONDS
         self._engine: chess.engine.SimpleEngine | None = None
         self._analysis = None
         self._thread: threading.Thread | None = None
 
     def start(self, board: chess.Board):
-        """Stop any running analysis and start analysing `board` forever."""
+        """Stop any running analysis and analyse `board` for self.seconds."""
         self.stop()
-        self._thread = threading.Thread(target=self._run, args=(board.copy(),), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(board.copy(), self.lines, self.seconds), daemon=True)
         self._thread.start()
 
     def stop(self):
@@ -637,9 +671,21 @@ class EngineWorker(QObject):
                 pass
             self._engine = None
 
-    ANALYSIS_TIME_LIMIT = 4.0  # seconds of thinking per position
     THREADS = 1                # keep CPU load light
     HASH_MB = 32                # keep memory footprint light
+
+    @staticmethod
+    def _ranked(found: dict) -> list[tuple[chess.Move, float]]:
+        """The engine's choices in order. While it reports a new search depth,
+        the lower ranks are still the last depth's: a move that has moved up
+        counts once (also if only the promotion differs: one arrow)."""
+        moves, seen = [], set()
+        for _rank, (move, chances) in sorted(found.items()):
+            squares = (move.from_square, move.to_square)
+            if squares not in seen:
+                seen.add(squares)
+                moves.append((move, chances))
+        return moves
 
     @staticmethod
     def _format_score(score: chess.engine.PovScore) -> str:
@@ -653,7 +699,7 @@ class EngineWorker(QObject):
             return f"{'+' if mate > 0 else '-'}M{abs(mate)}"
         return f"{white.score() / 100:+.2f}"
 
-    def _run(self, board: chess.Board):
+    def _run(self, board: chess.Board, lines: int, seconds: float):
         try:
             if self._engine is None:
                 # Windows: the engine is a console program; without this flag
@@ -662,20 +708,23 @@ class EngineWorker(QObject):
                 popen_args = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
                 self._engine = chess.engine.SimpleEngine.popen_uci(self.engine_path, **popen_args)
                 self._engine.configure({"Threads": self.THREADS, "Hash": self.HASH_MB})
-            limit = chess.engine.Limit(time=self.ANALYSIS_TIME_LIMIT)
-            with self._engine.analysis(board, limit) as analysis:
+            limit = chess.engine.Limit(time=seconds)
+            found: dict[int, tuple[chess.Move, float]] = {}  # the engine's 1st, 2nd, 3rd choice
+            with self._engine.analysis(board, limit, multipv=lines) as analysis:
                 self._analysis = analysis
                 for info in analysis:
                     score = info.get("score")
-                    if score is not None:
+                    rank = info.get("multipv", 1)
+                    if score is not None and rank == 1:
                         text = self._format_score(score)
                         depth = info.get("depth")
                         if depth is not None:
                             text += f" ({depth})"
                         self.evaluation_updated.emit(board, text)
                     pv = info.get("pv")
-                    if pv:
-                        self.best_move_found.emit(board, pv[0])
+                    if pv and score is not None:
+                        found[rank] = (pv[0], winning_chances(score.pov(board.turn)))
+                        self.moves_found.emit(board, self._ranked(found))
         except Exception as exc:  # noqa: BLE001
             self.error.emit(str(exc))
         finally:
@@ -694,7 +743,7 @@ class BoardWidget(QWidget):
         self.on_move = on_move
 
         self.hover_arrow: tuple[int, int] | None = None  # the book move under the mouse
-        self.engine_arrow: tuple[int, int] | None = None
+        self.engine_arrows: list[tuple[int, int, float]] = []  # from, to, width; the best move first
         self.hint_arrows: list[tuple[int, int]] = []  # train mode's hint: the user's book moves
         self.mark: tuple[int, bool] | None = None  # train mode: (target square, right)
         self.orientation: bool = chess.WHITE
@@ -749,10 +798,10 @@ class BoardWidget(QWidget):
         self.hover_arrow = arrow
         self.redraw()
 
-    def set_engine_arrow(self, arrow: tuple[int, int] | None):
-        if arrow == self.engine_arrow:
+    def set_engine_arrows(self, arrows: list[tuple[int, int, float]]):
+        if arrows == self.engine_arrows:
             return
-        self.engine_arrow = arrow
+        self.engine_arrows = arrows
         self.redraw()
 
     def set_hint_arrows(self, arrows: list[tuple[int, int]]):
@@ -1069,13 +1118,13 @@ class BoardWidget(QWidget):
             else:
                 mark.addEllipse(rect.center(), side * TARGET_DOT_RADIUS, side * TARGET_DOT_RADIUS)
             painter.fillPath(mark, TARGET_CAPTURE_COLOR if is_capture else TARGET_MARK_COLOR)
-        # the book move arrows (Lichess green, as in the Android app) go on
-        # top of the wide blue engine arrow, so both stay visible when the
-        # hovered book move is the engine's move
-        if self.engine_arrow is not None:
-            self._paint_arrow(painter, self.engine_arrow, ENGINE_ARROW_COLOR, ENGINE_ARROW_WIDTH)
+        # the book move arrows (lime, as in the Android app) go on top of the
+        # wide blue engine arrows, so both stay visible when the hovered book
+        # move is the engine's move
+        for origin, target, scale in reversed(self.engine_arrows):  # the best move on top
+            self._paint_arrow(painter, (origin, target), ENGINE_ARROW_COLOR, ENGINE_ARROW_WIDTH * scale)
         for arrow in ([self.hover_arrow] if self.hover_arrow is not None else []) + self.hint_arrows:
-            self._paint_arrow(painter, arrow, USER_SHAPE_COLOR, USER_ARROW_WIDTH)
+            self._paint_arrow(painter, arrow, LIME, BOOK_ARROW_WIDTH)
         self._paint_user_shapes(painter)
         t = self._glide_progress
         for piece, origin, target in self._gliding:
@@ -2982,6 +3031,74 @@ class IconField(StatusField):
         painter.drawPixmap(box, pixmap, QRectF(pixmap.rect()))
 
 
+def _choice_setting(key: str, values: tuple[int, ...], default: int) -> int:
+    """A number kept in the settings; the default if it is none of the values."""
+    value = _settings().value(key, default, type=int)
+    return value if value in values else default
+
+
+class SliderRow(QWidget):
+    """A setting in a menu: its name and value, below them a slider that
+    stops at each of the values, which stand under it."""
+
+    HANDLE = 16  # the knob's diameter
+
+    def __init__(self, title: str, unit: str, values: tuple[int, ...], current: int, changed):
+        super().__init__()
+        self._unit, self._values = unit, values
+        self._value_label = QLabel()
+        font = self._value_label.font()
+        font.setBold(True)
+        self._value_label.setFont(font)
+        head = QHBoxLayout()
+        head.addWidget(QLabel(title))
+        head.addStretch()
+        head.addWidget(self._value_label)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setRange(0, len(values) - 1)
+        self.slider.setPageStep(1)
+        self.slider.setFixedHeight(self.HANDLE + 4)
+        # lime, as in the Android app
+        self.slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ height: 4px; border-radius: 2px; background: {ANTHRACITE_HOVER.name()}; }}"
+            f"QSlider::sub-page:horizontal {{ border-radius: 2px; background: {LIME.name()}; }}"
+            f"QSlider::handle:horizontal {{ width: {self.HANDLE}px; height: {self.HANDLE}px; margin: -6px 0;"
+            f" border-radius: {self.HANDLE // 2}px; background: {LIME.name()}; }}")
+        self.slider.setValue(values.index(current))
+        self.slider.valueChanged.connect(self._show_value)
+        self.slider.valueChanged.connect(lambda index: changed(values[index]))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(4)
+        layout.addLayout(head)
+        layout.addWidget(self.slider)
+        layout.addWidget(_TickLabels(self.HANDLE, [str(value) for value in values]))
+        self.setMinimumWidth(260)
+        self._show_value(self.slider.value())
+
+    def _show_value(self, index: int):
+        self._value_label.setText(f"{self._values[index]}{self._unit}")
+
+
+class _TickLabels(QWidget):
+    """The values under a slider, each where its knob (handle wide) stops."""
+
+    def __init__(self, handle: int, texts: list[str]):
+        super().__init__()
+        self._handle, self._texts = handle, texts
+        self.setFixedHeight(self.fontMetrics().height())
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        step = (self.width() - self._handle) / (len(self._texts) - 1)
+        for i, text in enumerate(self._texts):
+            box = QRectF(self._handle / 2 + i * step - 20, 0, 40, self.height())
+            # the first and the last one stay inside
+            box.moveLeft(max(-20 + self.fontMetrics().horizontalAdvance(text) / 2, min(
+                box.left(), self.width() - 20 - self.fontMetrics().horizontalAdvance(text) / 2)))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+
+
 class EngineButton(IconField):
     """The engine in the status bar: a click switches it on or off. Off, the
     symbol is an outline; on, it is filled, lime and glows, as in the Android app; the evaluation
@@ -3281,6 +3398,8 @@ class MainWindow(QMainWindow):
 
         self.engine_worker: EngineWorker | None = None
         self.engine_active = False
+        self.engine_lines = _choice_setting("engine_lines", ENGINE_LINES, DEFAULT_ENGINE_LINES)
+        self.engine_seconds = _choice_setting("engine_seconds", ENGINE_SECONDS, DEFAULT_ENGINE_SECONDS)
 
         self.board_widget = BoardWidget(lambda: self.board, lambda: self.mode, self.play_move)
 
@@ -3687,6 +3806,16 @@ class MainWindow(QMainWindow):
         search_fen_action.triggered.connect(lambda: FenSearchDialog(self._search_fen, self).exec())
         search_menu.addAction(search_fen_action)
 
+        # as Settings > Engine in the Android app
+        engine_menu = self.menuBar().addMenu("Engine")
+        for title, unit, values, current, changed in (
+            ("Multiple Engine Lines", "", ENGINE_LINES, self.engine_lines, self._set_engine_lines),
+            ("Engine Search Time", " s", ENGINE_SECONDS, self.engine_seconds, self._set_engine_seconds),
+        ):
+            action = QWidgetAction(engine_menu)
+            action.setDefaultWidget(SliderRow(title, unit, values, current, changed))
+            engine_menu.addAction(action)
+
         help_menu = self.menuBar().addMenu("Help")
         getting_started_action = QAction("Getting Started", self)
         getting_started_action.triggered.connect(self._show_getting_started)
@@ -3721,7 +3850,8 @@ class MainWindow(QMainWindow):
             "in the score sheet: the position is also reached by another move order. "
             "Right-click the move and select <i>Transpositions</i> to see every move order as PGN.</p>"
             "<p>Turn on the engine switch for a blue best-move arrow and the "
-            "evaluation in the status bar.</p>"
+            "evaluation in the status bar. The <i>Engine</i> menu sets how many moves get an arrow "
+            "(the better the move, the thicker) and how long the engine thinks.</p>"
             "<p><i>File > Import PGN</i> adds whole games (build mode).</p>"
             f'<p>See verbose documentation: <a href="{USER_GUIDE_URL}"><b>README (GitHub)</b></a></p>'
         )
@@ -4763,7 +4893,7 @@ class MainWindow(QMainWindow):
         self._train_later(1000 if other else 600, back)
 
     def _toggle_hint(self):
-        """The Hint button (H): green arrows for the user's book moves; the
+        """The Hint button (H): lime arrows for the user's book moves; the
         core counts asking once against the mastery."""
         if self.mode not in TRAIN_MODES or not self._your_turn or self._train_busy:
             return
@@ -4807,33 +4937,57 @@ class MainWindow(QMainWindow):
                 return
 
             self.engine_worker = EngineWorker(path)
-            self.engine_worker.best_move_found.connect(self._on_engine_best_move)
+            self.engine_worker.moves_found.connect(self._on_engine_moves)
             self.engine_worker.evaluation_updated.connect(self._on_engine_evaluation)
             self.engine_worker.error.connect(self._on_engine_error)
 
         self.engine_active = True
         self._sync_engine_toggle()
+        self._analyse_board()
+
+    def _analyse_board(self):
+        self.engine_worker.lines = self.engine_lines
+        self.engine_worker.seconds = self.engine_seconds
         self.engine_worker.start(self.board)
+
+    def _set_engine_lines(self, lines: int):
+        self.engine_lines = lines
+        _settings().setValue("engine_lines", lines)
+        self._engine_settings_changed()
+
+    def _set_engine_seconds(self, seconds: int):
+        self.engine_seconds = seconds
+        _settings().setValue("engine_seconds", seconds)
+        self._engine_settings_changed()
+
+    def _engine_settings_changed(self):
+        """The position on the board is searched anew, with the new setting."""
+        if self.engine_active and self.engine_worker is not None:
+            self.board_widget.set_engine_arrows([])
+            self._engine_move = None
+            self._analyse_board()
 
     def _stop_engine(self):
         self.engine_active = False
         self._sync_engine_toggle()
         if self.engine_worker is not None:
             try:
-                self.engine_worker.best_move_found.disconnect(self._on_engine_best_move)
+                self.engine_worker.moves_found.disconnect(self._on_engine_moves)
                 self.engine_worker.evaluation_updated.disconnect(self._on_engine_evaluation)
             except (TypeError, RuntimeError):
                 pass
             self.engine_worker.stop()
             self.engine_worker = None
 
-        self.board_widget.set_engine_arrow(None)
+        self.board_widget.set_engine_arrows([])
         self.refresh()
 
-    def _on_engine_best_move(self, board: chess.Board, move: chess.Move):
+    def _on_engine_moves(self, board: chess.Board, moves: list[tuple[chess.Move, float]]):
         if self.engine_active and board == self.board:
-            self._engine_move = move
-            self.board_widget.set_engine_arrow((move.from_square, move.to_square))
+            self._engine_move = moves[0][0]
+            scales = engine_arrow_scales([chances for _move, chances in moves])
+            self.board_widget.set_engine_arrows(
+                [(move.from_square, move.to_square, scale) for (move, _), scale in zip(moves, scales)])
 
     def _on_engine_evaluation(self, board: chess.Board, text: str):
         if self.engine_active and board == self.board:
@@ -5157,7 +5311,7 @@ class MainWindow(QMainWindow):
         self.board_widget.clear_selection()
         self.board_widget.animate_to_position()
         self.board_widget.set_hover_arrow(None)
-        self.board_widget.set_engine_arrow(None)
+        self.board_widget.set_engine_arrows([])
         # stale until the engine reports for the new position (it won't when the game is over)
         self._engine_move = None
         self.eval_field.set_evaluation("", keep_room=self.engine_active and not self.board.is_game_over())
@@ -5172,8 +5326,7 @@ class MainWindow(QMainWindow):
         self.btn_forward.setEnabled(not at_end)
         self.btn_end.setEnabled(not at_end)
         if self.engine_active and self.engine_worker is not None:
-            self.board_widget.set_engine_arrow(None)
-            self.engine_worker.start(self.board)
+            self._analyse_board()
 
     def _populate_move_list(self):
         self.move_list.clear()

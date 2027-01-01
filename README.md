@@ -93,7 +93,11 @@ uv run otb.py
 ### Engine evaluation
 
 OTB uses [Stockfish](https://stockfishchess.org/) as its engine. Toggle the engine-switch to turn it on.     
-A blue arrow will indicate the engine's top choice, its current evaluation is shown next to the engine symbol in the status bar. On Android, the button with the engine symbol turns it on, and the evaluation is in the middle of the top line. Click (or tap) the evaluation to play the top choice on the board (in build mode it is saved to the book, like any move you play). The engine works in every mode; in the train modes, keep in mind that its arrow may give the answer away.
+A blue arrow will indicate the engine's top choice (up to three moves, see below), its current evaluation is shown next to the engine symbol in the status bar. On Android, the button with the engine symbol turns it on, and the evaluation is in the middle of the top line. Click (or tap) the evaluation to play the top choice on the board (in build mode it is saved to the book, like any move you play). The engine works in every mode; in the train modes, keep in mind that its arrow may give the answer away.
+
+Two settings (desktop: the <kbd>Engine</kbd> menu; Android: Menu &rarr; Settings &rarr; Engine):
+- **Multiple Engine Lines**: 1, 2 or 3 moves get an arrow at the same time. The best move has the thickest one; the more of the winning chances another move gives away, the thinner its arrow, calculated as in the [Lichess app](https://github.com/lichess-org/mobile) (GPL-3.0).
+- **Engine Search Time**: how long Stockfish thinks about a new position, 2 to 12 seconds.
 
 **Windows and Linux (Snap):** Stockfish is included, nothing to set up.   
 **Mac / running from source:** install Stockfish once, OTB finds it automatically:
