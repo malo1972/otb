@@ -45,7 +45,7 @@ Left-click a transposed line or use the cursor up/down keys to load it to the ed
 
 **<ins>Board without arrow</ins>** (Android): slide the book moves below the board one step to the right, into the empty space in front of the first move (or tap there): the window is empty and the book move's arrow is gone, until you slide back or go to another position.
 
-**<ins>Report a problem</ins>** (Android): if anything looks wrong, choose Menu &rarr; Report a Problem right away. OTB puts a picture of the screen, its complete state, your last steps and the error messages into one file, with your books and notes only if you tick that. Your mail app opens with the file attached; nothing is sent before you send the mail.
+**<ins>Report a problem</ins>**: if anything looks wrong, choose <kbd>Help</kbd> &rarr; <kbd>Report a Problem</kbd> (Android: Menu &rarr; Report a Problem) right away. OTB puts a picture of its window, its complete state, your last steps, the error messages and what the operating system knows about a crash into one file, with your books and notes only if you tick that. On Android your mail app opens with the file attached; on the desktop you find it in your Downloads folder (Snap: Documents/OTB) and attach it to a mail yourself. OTB sends nothing by itself. After a crash OTB offers the report at the next start.
 
 **<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it. In the Android app, the play button plays the current line from the position on the board and turns into a pause button; at the end of the line, it plays the line again from the beginning.
 
@@ -100,7 +100,7 @@ OTB uses [Stockfish](https://stockfishchess.org/) as its engine. Toggle the engi
 A blue arrow will indicate the engine's top choice (up to three moves, see below), its current evaluation is shown next to the engine symbol in the status bar. On Android, the button with the engine symbol turns it on, and the evaluation is in the middle of the top line. Click (or tap) the evaluation to play the top choice on the board (in build mode it is saved to the book, like any move you play). The engine works in every mode; in the train modes, keep in mind that its arrow may give the answer away.
 
 Two settings (desktop: the <kbd>Engine</kbd> menu; Android: Menu &rarr; Settings &rarr; Engine):
-- **Multiple Engine Lines**: 1, 2 or 3 moves get an arrow at the same time. The best move has the thickest one; the more of the winning chances another move gives away, the thinner its arrow, calculated as in the [Lichess app](https://github.com/lichess-org/mobile) (GPL-3.0).
+- **Multiple Engine Lines**: 1, 2 or 3 moves get an arrow at the same time; with 0 there is no arrow, only the evaluation. The best move has the thickest one; the more of the winning chances another move gives away, the thinner its arrow, calculated as in the [Lichess app](https://github.com/lichess-org/mobile) (GPL-3.0).
 - **Engine Search Time**: how long Stockfish thinks about a new position, 2 to 12 seconds.
 
 **Windows and Linux (Snap):** Stockfish is included, nothing to set up.   

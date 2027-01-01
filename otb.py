@@ -38,6 +38,8 @@ import chess.pgn
 import chess.polyglot
 import chess.svg
 
+import otb_diagnostics as diagnostics  # next to this file
+
 # The book logic lives in core/otb_core.py, shared with the mobile app.
 # Packaged builds put otb_core.py next to otb.py instead; both work.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "core"))
@@ -68,6 +70,7 @@ from otb_core import (  # noqa: E402
     TrainedLines,
     TrainingSession,
     decode_move,
+    notes_path,
     parse_book,
     read_package,
     scan_pgn_players,
@@ -75,6 +78,8 @@ from otb_core import (  # noqa: E402
 )
 
 from PyQt6.QtCore import (
+    QBuffer,
+    QByteArray,
     QEasingCurve,
     QEvent,
     QEventLoop,
@@ -87,9 +92,13 @@ from PyQt6.QtCore import (
     QSize,
     Qt,
     QUrl,
+    QUrlQuery,
     QTimer,
     QVariantAnimation,
+    QtMsgType,
     pyqtSignal,
+    qInstallMessageHandler,
+    QT_VERSION_STR,
 )
 from PyQt6.QtGui import (
     QAction,
@@ -123,6 +132,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
     QDialog,
+    QCheckBox,
     QDialogButtonBox,
     QFileDialog,
     QGridLayout,
@@ -600,8 +610,8 @@ def _migrate_old_settings() -> None:
 # and 1 thread/light hash per position to keep system load down.
 # --------------------------------------------------------------------------
 
-# The Engine menu: how many moves get an arrow, and the seconds of thinking per position
-ENGINE_LINES = (1, 2, 3)
+# The Engine menu: how many moves get an arrow (0: only the evaluation is shown), and the seconds of thinking per position
+ENGINE_LINES = (0, 1, 2, 3)
 DEFAULT_ENGINE_LINES = 1
 ENGINE_SECONDS = (2, 4, 6, 8, 10, 12)
 DEFAULT_ENGINE_SECONDS = 4
@@ -726,6 +736,7 @@ class EngineWorker(QObject):
                         found[rank] = (pv[0], winning_chances(score.pov(board.turn)))
                         self.moves_found.emit(board, self._ranked(found))
         except Exception as exc:  # noqa: BLE001
+            diagnostics.log_error("Engine", exc, board.fen())
             self.error.emit(str(exc))
         finally:
             self._analysis = None
@@ -2103,6 +2114,7 @@ class SyncJob(QObject):
         except SyncError as error:
             problems.append(str(error))
         except Exception as error:  # noqa: BLE001 -- reported, never a silent dead thread
+            diagnostics.log_error("Sync", error)
             problems.append(f"Sync failed: {error}")
         self.done.emit({"lines": lines, "problems": problems, "synced": synced,
                         "signed_out": signed_out, "offline": offline})
@@ -2312,6 +2324,125 @@ class DriveBooksDialog(QDialog):
 
     def book(self) -> DriveBook:
         return self.books[self.list.currentRow()]
+
+
+class ReportDialog(QDialog):
+    """Help > Report a Problem: what happened, and what may go into the
+    report. after: what OTB noticed by itself (a crash or an error), None if
+    the user asked for it. Both ticks are remembered."""
+
+    def __init__(self, after: str | None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Report a Problem")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        def text(words: str) -> QLabel:
+            label = QLabel(words)
+            label.setWordWrap(True)
+            label.setMinimumWidth(460)
+            return label
+
+        if after is not None:
+            layout.addWidget(text(f"<b>OTB had a problem</b><br>{html.escape(after)}<br>"
+                                  "Would you send a report to help fix it?"))
+        self.edit = QPlainTextEdit()
+        self.edit.setPlaceholderText("What happened, and what did you expect?")
+        self.edit.setTabChangesFocus(True)
+        self.edit.setMinimumHeight(5 * self.edit.fontMetrics().lineSpacing())
+        layout.addWidget(self.edit, 1)  # it takes the room of a larger window
+        layout.addWidget(text(
+            "The report is a file with a picture of the window, the line on the board, your settings and book names, "
+            "your last steps in OTB, error messages and details of this computer. "
+            "OTB sends nothing by itself: you attach the file to a mail."))
+        self.books = QCheckBox("Include my books and notes (helps most to find the problem)")
+        self.books.setChecked(_settings().value("report_books", False, type=bool))
+        layout.addWidget(self.books)
+        # of a crash: what was in OTB's memory
+        images, size = diagnostics.memory_images()
+        self.memory = QCheckBox("Include the memory image of the crash" + (f" ({size / 1e6:.0f} MB)" if size else ""))
+        self.memory.setChecked(bool(images) and _settings().value("report_memory", False, type=bool))
+        self.memory.setVisible(bool(images))
+        layout.addWidget(self.memory)
+        warning = text("It shows exactly where OTB crashed, but may hold anything OTB had in memory, "
+                       "also your books and your Google sign-in. Send it only to someone you trust.")
+        warning.setContentsMargins(24, 0, 0, 0)
+        warning.setVisible(bool(images))
+        layout.addWidget(warning)
+        self.has_images = bool(images)
+        buttons = QDialogButtonBox()
+        create = buttons.addButton("Create Report", QDialogButtonBox.ButtonRole.AcceptRole)
+        create.setDefault(True)
+        buttons.addButton("Not Now" if after is not None else "Cancel", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def resizeEvent(self, event):
+        """Never lower than the texts need, wrapped at this width: Qt's own
+        minimum doesn't count the wrapped lines, and they would overlap."""
+        super().resizeEvent(event)
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
+
+    def accept(self):
+        _settings().setValue("report_books", self.books.isChecked())
+        if self.has_images:
+            _settings().setValue("report_memory", self.memory.isChecked())
+        super().accept()
+
+
+class ReportJob(QObject):
+    """Writes the report in a background thread: the system's tools may take a while."""
+
+    done = pyqtSignal(object)  # the error, or None
+
+    def __init__(self, target: str, content: dict):
+        super().__init__()
+        self.target, self.content = target, content
+
+    def run(self):
+        try:
+            diagnostics.write_report(self.target, **self.content)
+            self.done.emit(None)
+        except Exception as error:  # noqa: BLE001 -- shown to the user
+            diagnostics.log_error("Report", error)
+            self.done.emit(error)
+
+
+class InputLog(QObject):
+    """Writes clicks and keys into the log, so that a problem can be
+    reconstructed (shortcuts: _add_shortcut; menus: _build_menu). It watches the
+    windows (QWindow), not every widget. Keys only where no text is written."""
+
+    def __init__(self, parent: QObject):
+        super().__init__(parent)
+        self._watched: list = []
+        QApplication.instance().focusWindowChanged.connect(self._window_changed)
+
+    def _window_changed(self, window):
+        if window is None:
+            diagnostics.log("No window of OTB is active")
+            return
+        if window not in self._watched:
+            self._watched.append(window)
+            window.destroyed.connect(lambda _=None, window=window: self._watched.remove(window))
+            window.installEventFilter(self)
+        active = QApplication.activeWindow()
+        text = f": {active.text()}" if isinstance(active, QMessageBox) else ""
+        diagnostics.log(f"Window {type(active).__name__} \"{window.title()}\"{text}")
+
+    def eventFilter(self, _window, event):
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            at = event.globalPosition().toPoint()
+            widget = QApplication.widgetAt(at)
+            place = widget.mapFromGlobal(at) if widget is not None else at
+            diagnostics.log(f"Mouse {event.button().name} {'down' if kind == QEvent.Type.MouseButtonPress else 'up'} "
+                            f"on {type(widget).__name__} {place.x()},{place.y()}")
+        elif kind == QEvent.Type.KeyPress:
+            writing = isinstance(QApplication.focusWidget(), (QLineEdit, QPlainTextEdit))
+            diagnostics.log("Key in a text" if writing else f"Key {QKeySequence(event.keyCombination()).toString()!a}")
+        return False
 
 
 class NewBookDialog(QDialog):
@@ -3039,7 +3170,8 @@ def _choice_setting(key: str, values: tuple[int, ...], default: int) -> int:
 
 class SliderRow(QWidget):
     """A setting in a menu: its name and value, below them a slider that
-    stops at each of the values, which stand under it."""
+    stops at each of the values, which stand under it. A click anywhere from
+    the slider's top to the numbers' bottom chooses the nearest. The menu stays open, so the user sees what was chosen."""
 
     HANDLE = 16  # the knob's diameter
 
@@ -3071,22 +3203,70 @@ class SliderRow(QWidget):
         layout.setContentsMargins(14, 8, 14, 8)
         layout.setSpacing(4)
         layout.addLayout(head)
-        layout.addWidget(self.slider)
-        layout.addWidget(_TickLabels(self.HANDLE, [str(value) for value in values]))
+        self.numbers = _TickLabels(self.HANDLE, [str(value) for value in values])
+        layout.addWidget(_SliderArea(self.slider, self.numbers, self.HANDLE))
         self.setMinimumWidth(260)
         self._show_value(self.slider.value())
 
+    # a click beside the slider must not reach the menu, which would close
+    def mousePressEvent(self, event):
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        event.accept()
+
     def _show_value(self, index: int):
+        self.numbers.set_current(index)
         self._value_label.setText(f"{self._values[index]}{self._unit}")
 
 
+class _SliderArea(QWidget):
+    """The slider and the numbers under it, as one field for the mouse: the
+    knob goes to the nearest stop where it is pressed, and follows it."""
+
+    def __init__(self, slider: QSlider, numbers: QWidget, handle: int):
+        super().__init__()
+        self._slider, self._handle = slider, handle
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        for widget in (slider, numbers):
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            layout.addWidget(widget)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _choose(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            last = self._slider.maximum()
+            index = round((event.position().x() - self._handle / 2) * last / (self.width() - self._handle))
+            self._slider.setValue(max(0, min(index, last)))
+        event.accept()  # else the menu would take it, and close
+
+    mousePressEvent = mouseMoveEvent = mouseDoubleClickEvent = _choose
+
+    def mouseReleaseEvent(self, event):
+        event.accept()
+
+    def wheelEvent(self, event):
+        up = event.angleDelta().y()
+        if up:
+            self._slider.setValue(self._slider.value() + (1 if up > 0 else -1))
+        event.accept()
+
+
 class _TickLabels(QWidget):
-    """The values under a slider, each where its knob (handle wide) stops."""
+    """The values under a slider, each where its knob (handle wide) stops;
+    the chosen one in lime."""
 
     def __init__(self, handle: int, texts: list[str]):
         super().__init__()
         self._handle, self._texts = handle, texts
-        self.setFixedHeight(self.fontMetrics().height())
+        self._current = -1
+        self.setFixedHeight(self.fontMetrics().height() + 4)
+
+    def set_current(self, index: int):
+        self._current = index
+        self.update()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -3096,6 +3276,7 @@ class _TickLabels(QWidget):
             # the first and the last one stay inside
             box.moveLeft(max(-20 + self.fontMetrics().horizontalAdvance(text) / 2, min(
                 box.left(), self.width() - 20 - self.fontMetrics().horizontalAdvance(text) / 2)))
+            painter.setPen(LIME if i == self._current else self.palette().color(QPalette.ColorRole.WindowText))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
 
 
@@ -3387,6 +3568,7 @@ class MainWindow(QMainWindow):
         self.ply = 0
         self.board = chess.Board()
 
+        self._logged_status = ""  # the last position in the log
         self.mode = "VIEW"
         # train mode (see _start_training)
         self.training: TrainingSession | None = None
@@ -3550,7 +3732,7 @@ class MainWindow(QMainWindow):
             (Qt.Key.Key_Home, self.goto_start),
             (Qt.Key.Key_End, self.goto_end),
         ):
-            QShortcut(QKeySequence(key), self, activated=slot)
+            self._add_shortcut(QKeySequence(key), slot)
         # f = flip board, e = engine on/off, h = hint, v/b/t/s = the modes;
         # Shift variants so caps lock / uppercase works too
         for letter, slot in (
@@ -3558,7 +3740,7 @@ class MainWindow(QMainWindow):
             *((key, lambda mode=mode: self._set_mode(mode)) for mode, key in MODE_KEYS.items()),
         ):
             for seq in (letter, f"Shift+{letter}"):
-                QShortcut(QKeySequence(seq), self, activated=slot)
+                self._add_shortcut(QKeySequence(seq), slot)
 
         self._build_menu()
         _settings().remove("engine_path")  # from versions that let the user choose the engine
@@ -3616,6 +3798,11 @@ class MainWindow(QMainWindow):
         if isinstance(size, QSize) and size.isValid():
             self.resize(size)
         QTimer.singleShot(0, lambda: self._sync_books(quiet=True))  # signed in: sync at startup
+
+    def _add_shortcut(self, key: QKeySequence, slot):
+        shortcut = QShortcut(key, self)
+        shortcut.activated.connect(lambda: diagnostics.log(f"Shortcut {key.toString()}"))  # first
+        shortcut.activated.connect(slot)
 
     @staticmethod
     def _book_slot(side: str) -> str | None:
@@ -3820,10 +4007,14 @@ class MainWindow(QMainWindow):
         getting_started_action = QAction("Getting Started", self)
         getting_started_action.triggered.connect(self._show_getting_started)
         help_menu.addAction(getting_started_action)
+        report_action = QAction("Report a Problem…", self)
+        report_action.triggered.connect(lambda: self.report_problem())
+        help_menu.addAction(report_action)
         help_menu.addSeparator()
         about_action = QAction("About", self)
         about_action.triggered.connect(self._show_about)
         help_menu.addAction(about_action)
+        self.menuBar().triggered.connect(lambda action: diagnostics.log(f"Menu: {action.text()}"))
 
     def _show_getting_started(self):
         box = QMessageBox(self)
@@ -3851,11 +4042,241 @@ class MainWindow(QMainWindow):
             "Right-click the move and select <i>Transpositions</i> to see every move order as PGN.</p>"
             "<p>Turn on the engine switch for a blue best-move arrow and the "
             "evaluation in the status bar. The <i>Engine</i> menu sets how many moves get an arrow "
-            "(the better the move, the thicker) and how long the engine thinks.</p>"
+            "(the better the move, the thicker; 0: none) and how long the engine thinks.</p>"
             "<p><i>File > Import PGN</i> adds whole games (build mode).</p>"
             f'<p>See verbose documentation: <a href="{USER_GUIDE_URL}"><b>README (GitHub)</b></a></p>'
         )
         box.exec()
+
+    # --- problem reports ------------------------------------------------
+
+    def _status_line(self) -> str:
+        """The position in the log, and the state with every error."""
+        return (f"Position: mode {self.mode}, {self.book_side} book {os.path.basename(self.book.path)}, "
+                f"line \"{' '.join(move.uci() for move in self.game_moves)}\" at ply {self.ply}")
+
+    def _state_now(self) -> dict:
+        """All of the window's state, for a problem report. Notes: only their length."""
+        board, widget, training = self.board, self.board_widget, self.training
+
+        def squares(pairs) -> list[str]:
+            return ["".join(map(chess.square_name, pair[:2])) for pair in pairs]
+
+        try:
+            line = chess.Board().variation_san(self.game_moves)
+        except ValueError as error:
+            line = str(error)
+        screen = self.screen()
+        return {
+            "time": datetime.datetime.now().isoformat(),
+            "versions": {"otb": APP_VERSION, "qt": QT_VERSION_STR, "python_chess": chess.__version__},
+            "mode": self.mode,
+            "book": {
+                "side": self.book_side, "path": self.book.path, "color": self.book.color,
+                "moves": len(self.book.entries), "notes": len(self.book.notes),
+                "notes_problem": self.book.notes_problem, "changed_outside": self.book.changed_outside(),
+                "white": self._book_slot("White"), "black": self._book_slot("Black"),
+            },
+            "line": {"moves": [move.uci() for move in self.game_moves], "san": line, "ply": self.ply,
+                     "fen": board.fen(), "opening": self.opening_label.toolTip() or None},
+            "board": {
+                "pieces_shown": {chess.square_name(s): p.symbol() for s, p in (widget._shown_pieces or {}).items()},
+                "white_down": widget.orientation == chess.WHITE, "selected": widget.selected,
+                "dragging": widget.dragging, "gliding": len(widget._gliding), "mark": widget.mark,
+                "hover_arrow": squares([widget.hover_arrow] if widget.hover_arrow else []),
+                "engine_arrows": squares(widget.engine_arrows), "hint_arrows": squares(widget.hint_arrows),
+                "drawn": [list(shape) for shape in widget._user_shapes], "coordinates": widget.coordinates,
+            },
+            "move_list": [self.move_list.item(i).text() for i in range(self.move_list.count())],
+            "note": {"position": self._note_board.fen() if self._note_board is not None else None,
+                     "length": len(self.note_edit.toPlainText()), "focus": self.note_edit.hasFocus(),
+                     "unsaved": self._note_timer.isActive()},
+            "engine": {
+                "path": self._engine_path(), "on": self.engine_active, "lines": self.engine_lines,
+                "seconds": self.engine_seconds,
+                "best": self._engine_move.uci() if self._engine_move is not None else None,
+                "thread": bool(self.engine_worker and self.engine_worker._thread
+                               and self.engine_worker._thread.is_alive()),
+            },
+            "training": None if training is None else {
+                "start_ply": self._train_start, "your_turn": self._your_turn, "busy": self._train_busy,
+                "text": self.train_label.text(), "run": self._train_run,
+                "line": [move.uci() for move in training.board.move_stack], "fen": training.board.fen(),
+                "session": {name: repr(value)[:500] for name, value in vars(training).items()},
+            },
+            "sync": {"state": self._sync_state, "background": self._sync_background,
+                     "thread": bool(self._sync_thread and self._sync_thread.is_alive())},
+            "window": {
+                "size": [self.width(), self.height()], "position": [self.x(), self.y()],
+                "maximized": self.isMaximized(), "autoplay": self._autoplay_timer.isActive(),
+                "platform": QApplication.platformName(), "style": QApplication.style().name(),
+                "font": QApplication.font().toString(), "screen": screen.name() if screen else None,
+                "screens": [{"name": s.name(), "size": [s.size().width(), s.size().height()],
+                             "scale": s.devicePixelRatio(), "dpi": s.logicalDotsPerInch()}
+                            for s in QApplication.screens()],
+            },
+        }
+
+    def _inconsistencies(self) -> list[str]:
+        """What does not fit together now, for a problem report."""
+        found = []
+        try:
+            if not 0 <= self.ply <= len(self.game_moves):
+                found.append(f"Ply {self.ply} of {len(self.game_moves)}")
+            board = chess.Board()
+            for number, move in enumerate(self.game_moves[: self.ply], start=1):
+                if move not in board.legal_moves:
+                    found.append(f"Move {number} of the line, {move.uci()}, is illegal in {board.fen()}")
+                    break
+                board.push(move)
+            if board.fen() != self.board.fen():
+                found.append(f"The board has {self.board.fen()}, the line {board.fen()}" + (
+                    " (a move in train mode is being shown: may be right)" if self._train_busy else ""))
+            shown = self.board_widget._shown_pieces
+            if shown is not None and shown != self.board.piece_map():
+                found.append("The pieces drawn are not those of the board")
+            listed = [self.move_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.move_list.count())]
+            book = [entry for entry, _move in self.book.moves_at(board)]
+            if self.mode not in TRAIN_MODES and [id(e) for e in listed] != [id(e) for e in book]:
+                found.append(f"{len(listed)} moves in the book list, {len(book)} in the book, or others")
+            if self._note_board is not None and self._note_board.epd() != board.epd() and not self._train_busy:
+                found.append(f"The note shown belongs to {self._note_board.fen()}")
+            if self.training is not None and self._your_turn and self.training.board.epd() != board.epd():
+                found.append(f"The training is at {self.training.board.fen()}")
+            if (self.training is not None) != (self.mode in TRAIN_MODES):
+                found.append(f"Mode {self.mode}, but the training is {'on' if self.training else 'off'}")
+            if self.book.changed_outside():
+                found.append("The book's file was changed by another program since it was read")
+        except Exception as error:  # noqa: BLE001 -- the report is made in any state
+            found.append(f"Could not check further: {error!r}")
+        return found
+
+    # the settings that may go into a report; of others (the Google sign-in) only the name
+    _REPORTED_SETTINGS = (
+        "active_book", "animation_speed", "black_book", "book_folder", "book_path", "coordinates", "engine_lines",
+        "engine_seconds", "migrated_old_settings", "play_speed", "report_books", "report_memory", "session",
+        "white_book", "window_size")
+
+    def _report_files(self) -> dict[str, str]:
+        """The books with their notes, the training rounds and the sync states: name in the report -> file."""
+        files = {}
+        for side in ("White", "Black", None):
+            path = self._book_slot(side) if side else self.book.path
+            if path is None or path in files.values():
+                continue
+            for file in (path, notes_path(path)):
+                if os.path.exists(file):
+                    files[f"{(side or 'open').lower()}/{os.path.basename(file)}"] = file
+        data = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        for folder in ("rounds", "sync"):
+            for where, _folders, names in os.walk(os.path.join(data, folder)):
+                for name in names:
+                    path = os.path.join(where, name)
+                    files[os.path.relpath(path, data).replace(os.sep, "/")] = path
+        return files
+
+    @staticmethod
+    def _report_folder() -> str:
+        """Where the user finds the report: Downloads; in a Snap or Flatpak Documents/OTB."""
+        documents = _sandbox_documents_dir() if diagnostics.in_snap() or os.environ.get("FLATPAK_ID") else None
+        folder = os.path.join(documents, "OTB") if documents else \
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def offer_report(self):
+        """At the start: a crash or an error since the last report."""
+        if diagnostics.pending() and QApplication.activeModalWidget() is None:
+            self.report_problem("It closed unexpectedly, did not react or ran into an error.")
+
+    def report_problem(self, after: str | None = None):
+        """Help > Report a Problem; after: offered by OTB itself. Everything
+        about this moment is kept first, then the user is asked."""
+        try:
+            state = self._state_now()
+        except Exception as error:  # noqa: BLE001 -- the report is made in any state
+            diagnostics.log_error("Report: the state", error)
+            state = {"problem": repr(error), "status": self._status_line()}
+        problems = self._inconsistencies()
+        picture = QByteArray()
+        buffer = QBuffer(picture)
+        buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+        self.grab().save(buffer, "PNG")
+        dialog = ReportDialog(after, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            diagnostics.dismiss()
+            return
+        self._flush_note()
+        stored = _settings()
+        target = os.path.join(self._report_folder(), f"OTB-report-{time.strftime('%Y-%m-%d-%H%M%S')}.zip")
+        job = ReportJob(target, {
+            "version": APP_VERSION, "text": dialog.edit.toPlainText().strip(), "problems": problems, "state": state,
+            "settings": {key: stored.value(key) if key in self._REPORTED_SETTINGS else "(set, not in the report)"
+                         for key in sorted(stored.allKeys())},
+            "screen": bytes(picture), "books": self._report_files() if dialog.books.isChecked() else {},
+            "memory": dialog.memory.isChecked(),
+        })
+        progress = QProgressDialog("Collecting what helps to find the problem…", None, 0, 0, self)
+        progress.setWindowTitle("Report a Problem")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        outcome: list = []
+        loop = QEventLoop()
+        job.done.connect(lambda error: (outcome.append(error), loop.quit()))
+        threading.Thread(target=job.run, daemon=True, name="report").start()
+        progress.show()
+        loop.exec()
+        progress.close()
+        if outcome[0] is not None:
+            QMessageBox.warning(self, "Report a Problem",
+                                f"The report could not be written:\n{outcome[0]}\n\n"
+                                f"Please write to {diagnostics.REPORT_ADDRESS}")
+            return
+        diagnostics.dismiss()
+        self._show_report(target)
+
+    def _show_report(self, path: str):
+        """The report is written: where it is, and how to send it."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Report a Problem")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText("The report is ready.")
+        box.setInformativeText(f"{path}\n\nPlease attach this file to a mail to {diagnostics.REPORT_ADDRESS}.")
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        mail = box.addButton("Write Mail", QMessageBox.ButtonRole.ActionRole)
+        # a Snap may not open folders
+        show = None if diagnostics.in_snap() else box.addButton("Show File", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        for button in (mail, show):
+            if button is not None:
+                button.clicked.disconnect()  # the box stays open: the user needs both
+        mail.clicked.connect(lambda: self._write_report_mail(path))
+        if show is not None:
+            show.clicked.connect(lambda: self._show_file(path))
+        box.exec()
+
+    @staticmethod
+    def _write_report_mail(path: str):
+        query = QUrlQuery()
+        query.addQueryItem("subject", f"OTB problem report {APP_VERSION}")
+        query.addQueryItem("body", f"(Please attach the file {os.path.basename(path)})\n\n")
+        url = QUrl(f"mailto:{diagnostics.REPORT_ADDRESS}")
+        url.setQuery(query)
+        QDesktopServices.openUrl(url)
+
+    @staticmethod
+    def _show_file(path: str):
+        """The folder with the file, selected where the system can do that."""
+        try:
+            if sys.platform == "win32":
+                subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+                return
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", path])
+                return
+        except OSError:
+            pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
 
     def _show_about(self):
         dialog = QDialog(self)
@@ -3992,6 +4413,7 @@ class MainWindow(QMainWindow):
         """Signs in to Google Drive (or out); True when signed in afterwards."""
         dialog = GoogleDriveDialog(self._google_token(), self)
         dialog.exec()
+        diagnostics.keep_secret(dialog.token)
         _settings().setValue("google_refresh_token", dialog.token)
         if not dialog.token:
             self._set_sync_state(None)
@@ -4181,6 +4603,8 @@ class MainWindow(QMainWindow):
     def _set_sync_state(self, state: str | None):
         """The mark on the book symbol: "syncing", "synced", "unsynced",
         "offline", "problem" (needs the user); None (not signed in): no mark. The tooltip says it in words."""
+        if state != self._sync_state:
+            diagnostics.log(f"Sync: {state}")
         self._sync_state = state
         self.book_field.set_sync(state)
         self._update_book_tip()
@@ -4346,6 +4770,8 @@ class MainWindow(QMainWindow):
     def _sync_job_done(self, outcome: dict):
         self._sync_lines += outcome["lines"]
         self._sync_problems += outcome["problems"]
+        for line in outcome["lines"] + outcome["problems"]:
+            diagnostics.log(f"Sync: {line}")
         for path, stamp in outcome["synced"]:
             self._auto_sync.done(path, stamp)
         if outcome["problems"]:
@@ -4697,6 +5123,8 @@ class MainWindow(QMainWindow):
             self._note_board = None
         self.book = Book.open(path, report)
         progress.close()
+        diagnostics.log(f"Book {path}: {len(self.book.entries)} moves, color {self.book.color}, "
+                        f"{len(self.book.notes)} notes, {self.book.notes_problem or 'no problem'}")
         if self.book.notes_problem:
             QTimer.singleShot(0, self._warn_notes_problem)  # after the window is up
 
@@ -4936,6 +5364,7 @@ class MainWindow(QMainWindow):
                 self._explain_no_engine()
                 return
 
+            diagnostics.log(f"Engine: {path}")
             self.engine_worker = EngineWorker(path)
             self.engine_worker.moves_found.connect(self._on_engine_moves)
             self.engine_worker.evaluation_updated.connect(self._on_engine_evaluation)
@@ -4946,7 +5375,7 @@ class MainWindow(QMainWindow):
         self._analyse_board()
 
     def _analyse_board(self):
-        self.engine_worker.lines = self.engine_lines
+        self.engine_worker.lines = max(1, self.engine_lines)  # the evaluation needs one
         self.engine_worker.seconds = self.engine_seconds
         self.engine_worker.start(self.board)
 
@@ -4985,6 +5414,8 @@ class MainWindow(QMainWindow):
     def _on_engine_moves(self, board: chess.Board, moves: list[tuple[chess.Move, float]]):
         if self.engine_active and board == self.board:
             self._engine_move = moves[0][0]
+            if self.engine_lines == 0:
+                return
             scales = engine_arrow_scales([chances for _move, chances in moves])
             self.board_widget.set_engine_arrows(
                 [(move.from_square, move.to_square, scale) for (move, _), scale in zip(moves, scales)])
@@ -5000,6 +5431,7 @@ class MainWindow(QMainWindow):
             self.play_move(self._engine_move)
 
     def _on_engine_error(self, message: str):
+        diagnostics.log(f"Engine error: {message}")
         self._stop_engine()
         QMessageBox.warning(self, "Engine error", message)
 
@@ -5011,20 +5443,25 @@ class MainWindow(QMainWindow):
                 "book": self.book_side,
                 "line": [move.uci() for move in self.game_moves],
                 "ply": self.ply,
+                **({"train_start": self._train_start} if self.mode in TRAIN_MODES else {}),
                 "mode": self.mode,
                 "white_down": self.board_widget.orientation == chess.WHITE,
             }),
         )
 
     def _restore_session(self):
-        """The screen as it was left, if that was with the book now open."""
+        """The screen as it was left, if that was with the book now open. A
+        training begins again where it was started, not at the move it was
+        left at: else only the lines from there would be trained."""
         try:
-            session = json.loads(_settings().value("session", "", type=str) or "null")
+            stored = _settings().value("session", "", type=str)
+            diagnostics.log(f"Back to where OTB was left: {stored}")
+            session = json.loads(stored or "null")
             if not session or session.get("book") != self.book_side:
                 return
             board = chess.Board()
             moves = []
-            for uci in session["line"]:
+            for uci in session["line"][:session.get("train_start")]:
                 move = chess.Move.from_uci(uci)
                 if move not in board.legal_moves:
                     break
@@ -5308,6 +5745,10 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def refresh(self):
+        status = self._status_line()
+        if status != self._logged_status:
+            self._logged_status = status
+            diagnostics.log(status)
         self.board_widget.clear_selection()
         self.board_widget.animate_to_position()
         self.board_widget.set_hover_arrow(None)
@@ -5382,6 +5823,61 @@ class MainWindow(QMainWindow):
         self._update_book_tip()
 
 
+class Watch(QObject):
+    """What goes wrong while OTB runs, into the log: Python errors, also
+    those nobody handles (without this, PyQt ends OTB at once), Qt's own
+    messages, and a window that does not react."""
+
+    BEAT_MS = 5000
+    _failed = pyqtSignal()  # from any thread
+
+    def __init__(self, app: QApplication):
+        super().__init__(app)
+        self.window: MainWindow | None = None
+        self._asked = False  # once per run
+        self._failed.connect(self._ask, Qt.ConnectionType.QueuedConnection)
+        sys.excepthook = self._python_error
+        threading.excepthook = lambda args: self._python_error(args.exc_type, args.exc_value, args.exc_traceback)
+        sys.unraisablehook = lambda args: args.exc_value is not None and diagnostics.log_error(
+            f"Ignored error in {args.object!r}", args.exc_value)
+        qInstallMessageHandler(self._qt_message)
+        self._beat = QTimer(self)
+        self._beat.timeout.connect(diagnostics.still_running)
+        self._beat.start(self.BEAT_MS)
+        InputLog(self)
+
+    def stop(self):
+        self._beat.stop()
+        qInstallMessageHandler(None)
+
+    def _python_error(self, kind, error, trace):
+        if issubclass(kind, KeyboardInterrupt):  # Ctrl+C in the terminal
+            QApplication.quit()
+            return
+        if sys.stderr is not None:
+            sys.__excepthook__(kind, error, trace)
+        try:
+            state = self.window._status_line() if self.window is not None else "starting"
+        except Exception as problem:  # noqa: BLE001
+            state = repr(problem)
+        diagnostics.log_error("Error", error.with_traceback(trace), state)
+        diagnostics.add_pending(f"{kind.__name__}: {error}")
+        self._failed.emit()
+
+    def _ask(self):
+        """Right after an error: the state is still the one it happened in."""
+        if self._asked or self.window is None or QApplication.activeModalWidget() is not None:
+            return  # asked at the next start
+        self._asked = True
+        self.window.report_problem("It ran into an error.")
+
+    @staticmethod
+    def _qt_message(kind: QtMsgType, context, text: str):
+        diagnostics.log(f"{kind.name} {context.category or ''}: {text}")
+        if sys.stderr is not None:
+            print(text, file=sys.stderr)
+
+
 def main():
     book_path = sys.argv[1] if len(sys.argv) > 1 else None
     app = QApplication(sys.argv)
@@ -5393,11 +5889,19 @@ def main():
     icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "otb_icon.png")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
+    diagnostics.keep_secret(_settings().value("google_refresh_token", "", type=str))
+    diagnostics.start(os.path.join(
+        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "logs"), APP_VERSION)
+    watch = Watch(app)
     _migrate_old_settings()
-    window = MainWindow(book_path)
+    window = watch.window = MainWindow(book_path)
     window.show()
+    QTimer.singleShot(1500, window.offer_report)  # once the window is as it was
     code = app.exec()
-    if not window.sync_on_exit():
+    synced = window.sync_on_exit()
+    watch.stop()
+    diagnostics.finish()
+    if not synced:
         _settings().sync()
         os._exit(code)  # Google doesn't answer: not waited for (files are written whole or not at all)
     sys.exit(code)

@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 import chess
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPoint, Qt, pyqtSignal
 from PyQt6.QtTest import QTest
 
 import tests.adapters  # noqa: F401  (the QApplication)
@@ -94,6 +94,17 @@ class EngineWindowTest(unittest.TestCase):
         self.assertEqual(self.line(), ["e2e4"])
         self.assertEqual(w.board_widget.engine_arrows, [])
 
+    def test_no_engine_lines_no_arrow(self):
+        w = self.w
+        w.engine_lines = 0
+        self.click(w.engine_toggle)
+        self.assertEqual(w.engine_worker.lines, 1)  # the evaluation needs one
+        w.engine_worker.say("e4", "+0.35 (18)")
+        self.assertEqual(w.board_widget.engine_arrows, [])
+        self.assertEqual(w.eval_field.text(), "+0.35 (18)")
+        self.click(w.eval_field)  # still plays the best move
+        self.assertEqual(self.line(), ["e2e4"])
+
     def test_winning_chances(self):
         """As Lichess: the same for a piece up or a mate near the end of the scale."""
         score = otb.chess.engine
@@ -119,7 +130,7 @@ class EngineWindowTest(unittest.TestCase):
         before = w.engine_lines, w.engine_seconds
         self.addCleanup(lambda: (w._set_engine_lines(before[0]), w._set_engine_seconds(before[1])))
         self.assertEqual(before, (1, 4))
-        lines.setValue(2)  # engine off: only kept
+        lines.setValue(3)  # engine off: only kept
         self.click(w.engine_toggle)
         worker = w.engine_worker
         self.assertEqual((worker.lines, worker.seconds), (3, 4))
@@ -129,6 +140,31 @@ class EngineWindowTest(unittest.TestCase):
         again = otb.MainWindow(w.book.path)
         self.addCleanup(again.close)
         self.assertEqual((again.engine_lines, again.engine_seconds), (3, 12))
+
+    def test_a_click_on_the_slider_or_a_number_chooses_it_and_the_menu_stays(self):
+        w = self.w
+        before = w.engine_lines
+        self.addCleanup(lambda: w._set_engine_lines(before))
+        menu = w.menuBar().actions()[3].menu()
+        menu.popup(w.mapToGlobal(w.rect().center()))
+        self.addCleanup(menu.close)
+        row = menu.actions()[0].defaultWidget()
+        area = row.numbers.parentWidget()
+        window, left = menu.windowHandle(), Qt.MouseButton.LeftButton
+        # from the slider's top to the numbers' bottom, over the whole width
+        for y in (0, row.slider.height() // 2, row.slider.height() + 1, area.height() - 1):
+            for index, x in ((2, area.width() * 2 // 3), (0, 0), (1, area.width() // 3 + 20), (3, area.width() - 1)):
+                # through the window, as the mouse does it: to the menu if nobody takes it
+                QTest.mouseClick(window, left, pos=area.mapTo(menu, QPoint(x, y)))
+                self.assertEqual((w.engine_lines, row.slider.value()), (index, index), (x, y))
+                self.assertTrue(menu.isVisible())
+        QTest.mousePress(window, left, pos=area.mapTo(menu, QPoint(area.width() - 5, 8)))  # drag it
+        QTest.mouseMove(window, area.mapTo(menu, QPoint(area.width() // 3, 8)))
+        self.assertEqual(w.engine_lines, 1)
+        QTest.mouseRelease(window, left, pos=area.mapTo(menu, QPoint(area.width() // 3, 8)))
+        self.assertTrue(menu.isVisible())
+        QTest.mouseClick(menu.windowHandle(), Qt.MouseButton.LeftButton, pos=row.mapTo(menu, QPoint(30, 12)))
+        self.assertTrue(menu.isVisible())  # a click on the name does nothing
 
     def test_late_news_about_the_position_before_is_ignored(self):
         w = self.w

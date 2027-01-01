@@ -308,6 +308,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       },
       'engine': {
         'on': _engineOn,
+        'lines': settings.engineLines,
         'state': _engine?.describe() ?? 'not started',
         'moves': [for (final m in _engineMoves) '${m.move.uci} ${m.chances.toStringAsFixed(3)}'],
         'evaluation': _evaluation,
@@ -555,7 +556,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
     });
     try {
-      await _engine!.analyse(_line.sublist(0, _ply), lines: settings.engineLines, seconds: settings.engineSeconds);
+      await _engine!.analyse(
+        _line.sublist(0, _ply),
+        lines: math.max(1, settings.engineLines),
+        seconds: settings.engineSeconds,
+      );
     } catch (error, stack) {
       Diagnostics.record('Engine error', error, stack, prompt: false);
       setState(() => _engineOn = false);
@@ -3095,27 +3100,42 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
           Text(subtitle, style: TextStyle(color: hint)),
-          Slider(
-            padding: const EdgeInsets.fromLTRB(12, 16, 12, 4),
-            value: values.indexOf(current).toDouble(),
-            max: values.length - 1,
-            divisions: values.length - 1,
-            semanticFormatterCallback: (i) => '${values[i.round()]}$unit',
-            onChanged: (i) => setState(() => onChanged(values[i.round()])),
-            onChangeEnd: (_) {
-              if (_engineOn && _autoplay == null) _analyse();
-            },
+          // the knob is 12 from the sides at its first and last stop, inside the
+          // slider: as its padding, that room would not take touches
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(overlayShape: const RoundSliderOverlayShape(overlayRadius: 12)),
+            child: SizedBox(
+              height: 40,
+              child: Slider(
+                value: values.indexOf(current).toDouble(),
+                max: values.length - 1,
+                divisions: values.length - 1,
+                semanticFormatterCallback: (i) => '${values[i.round()]}$unit',
+                onChanged: (i) => setState(() => onChanged(values[i.round()])),
+                onChangeEnd: (_) {
+                  if (_engineOn && _autoplay == null) _analyse();
+                },
+              ),
+            ),
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               for (final v in values)
-                SizedBox(
-                  width: 24,
-                  child: Text(
-                    '$v',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: v == current ? lime : hint),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() => onChanged(v));
+                    if (_engineOn && _autoplay == null) _analyse();
+                  },
+                  child: Container(
+                    width: 24,
+                    padding: const EdgeInsets.symmetric(vertical: 8), // easier to hit
+                    child: Text(
+                      '$v',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: v == current ? lime : hint),
+                    ),
                   ),
                 ),
             ],
@@ -3143,7 +3163,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final selected = index != null && index < _bookMoves.length && !_trainMode && settings.bookArrow
         ? _bookMoves[index].move
         : null;
-    final engine = _engineOn ? _engineMoves : const <EngineMove>[];
+    final engine = _engineOn && settings.engineLines > 0 ? _engineMoves : const <EngineMove>[];
     final scales = engineArrowScales(engine);
     // the wide blue engine arrows below (the best move's last, on top of the
     // others), the thin lime book arrow on top: when both are the same move,

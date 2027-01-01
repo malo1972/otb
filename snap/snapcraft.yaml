@@ -98,7 +98,7 @@ parts:
     plugin: nil
     source: .
     override-build: |
-      install -Dm644 otb.py core/otb_core.py core/otb_sync.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
+      install -Dm644 otb.py otb_diagnostics.py core/otb_core.py core/otb_sync.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
       # Sync Books' Google client secret, not in Git; without it no sync
       [ ! -f google_secrets.json ] || install -Dm644 google_secrets.json -t "$CRAFT_PART_INSTALL/otb"
       install -Dm644 data/openings.tsv -t "$CRAFT_PART_INSTALL/otb/data"

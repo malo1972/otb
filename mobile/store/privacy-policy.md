@@ -58,6 +58,16 @@ phone in the app's own folder until you uninstall the app. We then see your
 e-mail address, use it and the report only to deal with the problem, and delete
 both once they are no longer needed.
 
+**Problem reports (desktop, optional).** If you choose Help, Report a Problem,
+OTB writes a file on your computer; it sends nothing. The file contains the same
+as on Android, and what the operating system recorded about OTB and its crashes,
+with technical details of your computer (such as system version, memory, language,
+screen, folder names and the libraries OTB uses). Your books and notes are included
+only if you tick that. After a crash you can also tick its memory image: it may
+contain anything OTB had in memory, including your books and your Google sign-in.
+We receive the file only if you send it to us, and treat it as described above.
+OTB also keeps a log of its last runs on your computer, in its data folder.
+
 **Backup and uninstalling on Android.** If backup is turned on for your phone,
 Android may include the app's data in your backup to your Google account. When
 you uninstall the app, its books are deleted from the phone. Synced copies in
@@ -123,6 +133,18 @@ abschickst. Die letzten fünf Berichte bleiben im eigenen Ordner der App auf dei
 Telefon, bis du die App deinstallierst. Wir sehen dann deine E-Mail-Adresse,
 verwenden sie und den Bericht nur, um das Problem zu bearbeiten, und löschen
 beides, sobald es nicht mehr gebraucht wird.
+
+**Fehlerberichte (Desktop, freiwillig).** Wenn du «Help», «Report a Problem» wählst,
+schreibt OTB eine Datei auf deinen Computer; gesendet wird nichts. Die Datei enthält
+dasselbe wie unter Android und dazu, was das Betriebssystem über OTB und seine
+Abstürze aufgezeichnet hat, mit technischen Angaben zu deinem Computer (etwa
+Systemversion, Speicher, Sprache, Bildschirm, Ordnernamen und die Bibliotheken, die
+OTB verwendet). Deine Bücher und Notizen sind nur dabei, wenn du das ankreuzt. Nach
+einem Absturz kannst du auch dessen Speicherabbild ankreuzen: Es kann alles
+enthalten, was OTB im Speicher hatte, auch deine Bücher und deine Google-Anmeldung.
+Wir erhalten die Datei nur, wenn du sie uns schickst, und behandeln sie wie oben
+beschrieben. OTB führt ausserdem ein Protokoll seiner letzten Starts auf deinem
+Computer, in seinem Datenordner.
 
 **Datensicherung und Deinstallation unter Android.** Ist die Datensicherung deines
 Telefons eingeschaltet, kann Android die Daten der App in die Sicherung in deinem

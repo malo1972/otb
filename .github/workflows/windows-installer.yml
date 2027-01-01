@@ -43,6 +43,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Test the problem report (crash files and minidump are Windows' own)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run python -m unittest -v tests.test_report
+
       - name: Download Stockfish
         # otb.py looks for engines/stockfish.exe next to itself; its licence and
         # authors list go along, as the GPL asks
