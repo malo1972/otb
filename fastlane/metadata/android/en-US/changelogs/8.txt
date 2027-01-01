@@ -1,0 +1,8 @@
+• Open from Google Drive: get your books on a new device
+• Books sync by themselves; a cloud shows the state
+• Training rounds: every line once, e.g. 3/17
+• One note per position, shown and written in every mode
+• Mode button with a small window; Train Star is now Stars
+• Engine in every mode, with up to three lines or none
+• Slide the book moves to the right to hide the arrow
+• Report a Problem in the menu: a file you can send; nothing is sent by itself
