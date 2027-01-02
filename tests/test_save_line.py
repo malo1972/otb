@@ -166,6 +166,14 @@ class SaveLineWindowTest(WithBook):
         self.w.goto_ply(0)  # wherever the board is
         self.assertEqual(self.new_moves(), [3, 4, 5])
 
+    def test_current_move_blue_with_the_same_red(self):
+        table = self.w.line_table
+        cell = table.visualItemRect(table.item(2, 0))  # Bb5: the current move, not in the book
+        image = table.viewport().grab(cell).toImage()
+        colors = {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
+        self.assertIn(table.CURRENT_COLOR.name(), colors)
+        self.assertIn(table.NEW_COLOR.name(), colors)
+
     def test_saves_up_to_the_clicked_move_in_view_mode(self):
         self.assertEqual(self.w.mode, "VIEW")
         self.assertEqual(self.right_click(4), ("Save line to book up to here (2 new moves)", True))

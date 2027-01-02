@@ -2669,6 +2669,7 @@ class LineMoveDelegate(QStyledItemDelegate):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         text = opt.text
+        opt.palette.setColor(QPalette.ColorRole.Highlight, LineTable.CURRENT_COLOR)
         _draw_item_background(painter, opt)
         if getattr(opt.widget, "hovered_cell", None) == (index.row(), index.column()):
             painter.fillRect(option.rect, _hover_row_color(opt.widget))  # as the book list's hover
@@ -2679,7 +2680,7 @@ class LineMoveDelegate(QStyledItemDelegate):
         fit = opt.rect.width() - self.MARGIN - math.ceil(opt.fontMetrics.horizontalAdvance(text))
         indent = max(self.MARGIN, min(indent, fit))
         if index.data(LineTable.NEW_ROLE):
-            opt.palette.setColor(QPalette.ColorRole.HighlightedText, LineTable.NEW_SELECTED_COLOR)
+            opt.palette.setColor(QPalette.ColorRole.HighlightedText, LineTable.NEW_COLOR)  # the same red
         _draw_item_text(painter, opt, index, indent, text)
         if index.data(LineTable.TRANSPOSITION_ROLE):
             metrics = opt.fontMetrics
@@ -2750,8 +2751,8 @@ class LineTable(QTableWidget):
     the training starts after a green flag."""
 
     plyClicked = pyqtSignal(int)
+    CURRENT_COLOR = QColor("#1f5f8f")  # behind the current move: dark enough to read NEW_COLOR on it
     NEW_COLOR = QColor("#ff5f74")  # a move that is not in the book, as in the Android app
-    NEW_SELECTED_COLOR = QColor("#ffccd4")  # the same on the blue selection: lighter, to be readable
     TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
     START_ROLE = Qt.ItemDataRole.UserRole + 2
     NEW_ROLE = Qt.ItemDataRole.UserRole + 3
