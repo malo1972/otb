@@ -134,6 +134,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // plies of the line after which the position is reached by several move
   // orders of the book
   Set<int> _transpositionPlies = {};
+
+  /// The moves of the line that are not in the book, see
+  /// [CoreBridge.missingMoves].
+  ({Set<int> plies, Set<int> fresh}) _missing = (plies: {}, fresh: {});
+
+  /// How many moves saving the line up to [ply] would add.
+  int _newMoves(int ply) => _missing.fresh.where((p) => p <= ply).length;
   int? _selected = 0; // book move in the strip's window; null: the empty slot, no arrow
   bool _peeked = false; // the strip has shown its empty slot since the app started
   int _bookRequest = 0; // answers to older requests are dropped
@@ -284,6 +291,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'fen': _position.fen,
         'opening': '$_openingName',
         'transposition_plies': _transpositionPlies.toList(),
+        'not_in_book_plies': _missing.plies.toList(),
       },
       'board': {
         'fen': _board.fen,
@@ -583,6 +591,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final normalized = pos.normalizeMove(move);
     if (!pos.isLegal(normalized)) return;
     if (_buildMode && _activeBook != null) {
+      _closeUndo(); // the move could follow the saved line
       // Python works through the calls in order, so the book moves loaded
       // below already see this change
       CoreBridge.addMove(_line.sublist(0, _ply), move).catchError((Object error) {
@@ -622,13 +631,119 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final line = _line.sublist(0, _ply);
     final moves = _activeBook == null ? <BookMove>[] : await CoreBridge.bookMoves(line);
     final transpositions = _activeBook == null ? <int>{} : await CoreBridge.transpositionPlies(List.of(_line));
+    final missing = _activeBook == null
+        ? (plies: <int>{}, fresh: <int>{})
+        : await CoreBridge.missingMoves(List.of(_line));
     if (request != _bookRequest || !mounted) return;
     setState(() {
       _bookMoves = moves;
       _selected = 0;
       _transpositionPlies = transpositions;
+      _missing = missing;
     });
   }
+
+  // --- saving a line ---------------------------------------------------
+
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _undo; // the message with Undo, while it is shown
+  double _buttonsHeight = 0;
+
+  void _closeUndo() => _undo?.close();
+
+  /// Saves the moves of [line] that are not in the book yet, in view mode
+  /// too; those in it stay as they are. A message offers to undo it.
+  Future<void> _saveLine(List<NormalMove> line) async {
+    final side = _activeBook;
+    if (side == null) return;
+    _closeUndo();
+    try {
+      final added = await CoreBridge.saveLine(line);
+      Diagnostics.log('Line saved up to ply ${line.length}: $added new moves');
+      if (!mounted) return;
+      if (added > 0) _offerUndo(added, side);
+    } catch (error) {
+      _message('Could not save the line: $error');
+    }
+    _loadBookMoves();
+    _loadStar();
+  }
+
+  void _offerUndo(int added, BookSide side) {
+    final book = (settings.bookName(side) ?? 'the book').replaceFirst(RegExp(r'\.bin$'), '');
+    final undo = _undo = ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${_moves(added)} saved to $book'),
+        // right above the buttons, which stay free
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(8, 0, 8, _buttonsHeight),
+        duration: const Duration(seconds: 8),
+        persist: false, // with an action it would stay until tapped
+        showCloseIcon: true,
+        action: SnackBarAction(label: 'Undo', onPressed: _undoSaveLine),
+      ),
+    );
+    undo.closed.then((_) {
+      if (identical(_undo, undo)) _undo = null;
+    });
+  }
+
+  Future<void> _undoSaveLine() async {
+    try {
+      final undone = await CoreBridge.undoSaveLine();
+      Diagnostics.log('Line taken out again: $undone');
+      if (!undone) _message('The book has changed since: nothing undone');
+    } catch (error) {
+      _message('Could not change the book: $error');
+    }
+    if (!mounted) return;
+    _loadBookMoves();
+    _loadStar();
+  }
+
+  static String _moves(int count) => count == 1 ? '1 move' : '$count moves';
+  static String _newMovesText(int count) => count == 1 ? '1 new move' : '$count new moves';
+
+  /// The button in the book strip and a long press on a move in the notation
+  /// line: asks, then saves the line up to [ply].
+  Future<void> _askSaveLine(int ply) async {
+    final count = _newMoves(ply);
+    if (count == 0) {
+      _message('Every move up to here is in the book');
+      return;
+    }
+    final line = _line.sublist(0, ply);
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Saving Line'),
+        content: Text('Save ${_newMovesText(count)} to book.\n\nAre you sure?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('No')),
+          TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Yes')),
+        ],
+      ),
+    );
+    if (sure == true && mounted) await _saveLine(line);
+  }
+
+  /// Beyond the book there are no book moves: in their place the button that
+  /// saves the line up to the position on the board.
+  Widget _saveLineButton(_Layout layout) => SizedBox(
+    height: layout.strip,
+    child: Center(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: TextButton.icon(
+          onPressed: () => _askSaveLine(_ply),
+          icon: Icon(Icons.playlist_add, size: layout.stripFont * 1.2),
+          label: Text(
+            'Save line (${_newMovesText(_newMoves(_ply))})',
+            style: TextStyle(fontSize: layout.stripFont * 0.8),
+          ),
+        ),
+      ),
+    ),
+  );
 
   // --- stars -----------------------------------------------------------
 
@@ -821,6 +936,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       settings.activeBook = side;
       setState(() {
         _transpositions = null;
+        _closeUndo(); // it belongs to the other book
         _activeBook = side;
         _orientation = side == BookSide.white ? Side.white : Side.black;
         _line.clear();
@@ -1517,7 +1633,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await CoreBridge.resetMastery();
       if (_trainMode) _trainFrom(_trainStart);
-      _loadBookMoves(); // the bars under the book moves
+      _loadBookMoves();
       _message('Training progress reset');
     } catch (error) {
       _message('Could not reset the training progress: $error');
@@ -1938,6 +2054,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final wasTraining = _trainMode;
     setState(() => _mode = mode);
     if (mode == _Mode.train || mode == _Mode.trainStar) {
+      _closeUndo();
       _startTraining();
       return;
     }
@@ -3535,6 +3652,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final board = math.min(width, math.max(full - _Layout.lowest.rows - oneLine, _smallestBoard));
     final room = full - board;
     final layout = _Layout.fit(room, oneLine);
+    _buttonsHeight = layout.buttons;
     var note = _noteSize(math.max(room - layout.rows, oneLine));
     // one line only: a tap opens the box over the book strip and the buttons
     final single = note.lines == 1;
@@ -3565,6 +3683,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         startPly: _trainMode ? _trainStart : null,
                         // train mode: a tapped move is where the training starts anew
                         onTap: (ply) => _trainMode ? _trainFrom(ply) : _goTo(ply),
+                        onLongPress: _autoplay == null && !_trainMode && _activeBook != null ? _askSaveLine : null,
+                        newPlies: _trainMode ? const {} : _missing.plies,
                         // the position on the board is a transposition: tapping the mark
                         // after the current move lists every move order to it
                         transpositionPlies: _autoplay == null && !_trainMode ? _transpositionPlies : const {},
@@ -3614,6 +3734,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         )
                       else if (_trainMode)
                         _trainPanel(layout.strip, layout.stripFont)
+                      else if (_bookMoves.isEmpty && _autoplay == null && _newMoves(_ply) > 0)
+                        _saveLineButton(layout)
                       else
                         BookStrip(
                           height: layout.strip,

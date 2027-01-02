@@ -446,6 +446,21 @@ class CoreBridge {
   /// Adds [move] after [line] to the book, or raises its weight by one.
   static Future<void> addMove(List<NormalMove> line, NormalMove move) => _call('add_move', [_uci(line), move.uci]);
 
+  /// The plies of [line] whose move is not in the book; fresh: without those
+  /// that came before in the line already (a repeated position).
+  static Future<({Set<int> plies, Set<int> fresh})> missingMoves(List<NormalMove> line) async {
+    final json = await _call('missing_moves', [_uci(line)]);
+    Set<int> plies(String name) => {for (final p in json[name] as List? ?? []) p as int};
+    return (plies: plies('plies'), fresh: plies('new'));
+  }
+
+  /// Adds the moves of [line] that are not in the book; returns how many.
+  static Future<int> saveLine(List<NormalMove> line) async => (await _call('save_line', [_uci(line)]))['added'] as int;
+
+  /// Takes the moves of the last [saveLine] out again; false if the book
+  /// changed since.
+  static Future<bool> undoSaveLine() async => (await _call('undo_save_line', []))['undone'] == true;
+
   static Future<void> setWeight(List<NormalMove> line, NormalMove move, int weight) =>
       _call('set_weight', [_uci(line), move.uci, '$weight']);
 

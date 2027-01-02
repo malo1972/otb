@@ -1,8 +1,11 @@
 """Save line to book: which moves of a line are missing, adding them at
 once, taking them out again; in the desktop's move list the paler moves, the
 right-click entry and the Undo box."""
+import importlib
+import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -82,6 +85,50 @@ class AddLineTest(WithBook):
             self.book.add_line(moves)
         self.assertEqual(self.saved(), before)
         self.assertEqual(list(self.book.missing_moves(moves)), [3, 4, 5])
+
+
+class BridgeTest(WithBook):
+    """The Android app's calls."""
+
+    def setUp(self):
+        super().setUp()
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "mobile/android/app/src/main/python")
+        with mock.patch.object(sys, "path", [folder, *sys.path]):
+            self.bridge = importlib.import_module("otb_bridge")
+        self.bridge.open_book(self.path)
+        self.line = self.uci(LINE)
+
+    @staticmethod
+    def uci(line):
+        return " ".join(move.uci() for move in board_after(line).move_stack)
+
+    def call(self, name, *args):
+        return json.loads(getattr(self.bridge, name)(*args))
+
+    def test_save_and_undo(self):
+        before = self.saved()
+        self.assertEqual(self.call("missing_moves", self.line), {"plies": [3, 4, 5], "new": [3, 4, 5]})
+        self.assertEqual(self.call("save_line", self.line), {"added": 3})
+        self.assertEqual(self.call("missing_moves", self.line), {"plies": [], "new": []})
+        self.assertEqual(self.call("undo_save_line"), {"undone": True})
+        self.assertEqual(self.saved(), before)
+        self.assertEqual(self.call("undo_save_line"), {"undone": False})  # once
+
+    def test_no_undo_once_the_book_changed(self):
+        self.call("save_line", self.line)
+        self.call("add_move", self.line, "a7a6")
+        self.assertEqual(self.call("undo_save_line"), {"undone": False})
+        self.assertEqual(len(self.saved()), 6)
+        self.call("save_line", self.uci(LINE + " a6 Ba4"))
+        self.bridge.open_book(self.path)
+        self.assertEqual(self.call("undo_save_line"), {"undone": False})
+
+    def test_a_repeated_move_counts_once(self):
+        line = self.uci("e4 e5 Nf3 Nf6 Ng1 Ng8 Nf3")
+        missing = self.call("missing_moves", line)
+        self.assertEqual(missing, {"plies": [3, 4, 5, 6, 7], "new": [3, 4, 5, 6]})
+        self.assertEqual(self.call("save_line", line), {"added": len(missing["new"])})
 
 
 class SaveLineWindowTest(WithBook):

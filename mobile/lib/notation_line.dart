@@ -12,7 +12,8 @@
 //
 // A move after which the position is reached by several move orders of the
 // book (a transposition) is followed by the transposition mark; tapping it
-// goes there and lists the move orders.
+// goes there and lists the move orders. A move that is not in the book is
+// paler; a long press on a move saves the line up to it.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -34,6 +35,8 @@ class NotationLine extends StatefulWidget {
     required this.sans,
     required this.ply,
     required this.onTap,
+    this.onLongPress,
+    this.newPlies = const {},
     this.transpositionPlies = const {},
     this.onTranspositions,
     this.startPly,
@@ -46,6 +49,10 @@ class NotationLine extends StatefulWidget {
   /// Number of moves played on the board (0 = starting position).
   final int ply;
   final void Function(int ply) onTap;
+  final void Function(int ply)? onLongPress;
+
+  /// The moves that are not in the book: paler.
+  final Set<int> newPlies;
 
   /// The plies after which the position is a transposition: their moves
   /// get the mark.
@@ -141,9 +148,12 @@ class _NotationLineState extends State<NotationLine> {
         );
       }
       final current = i + 1 == widget.ply;
+      final isNew = widget.newPlies.contains(i + 1);
+      final onLongPress = widget.onLongPress;
       final move = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => widget.onTap(i + 1),
+        onLongPress: onLongPress == null ? null : () => onLongPress(i + 1),
         child: Padding(
           // a move number sits right before its move
           padding: EdgeInsets.only(left: i.isEven ? 0 : _movePadding, right: _movePadding),
@@ -165,7 +175,11 @@ class _NotationLineState extends State<NotationLine> {
                   style: TextStyle(
                     fontSize: widget.fontSize,
                     fontWeight: current ? FontWeight.bold : FontWeight.normal,
-                    color: current ? lime : null,
+                    color: current
+                        ? lime.withValues(alpha: isNew ? 0.6 : 1)
+                        : isNew
+                        ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                        : null,
                   ),
                 ),
               ],

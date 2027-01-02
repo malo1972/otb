@@ -66,6 +66,8 @@ const note =
     'The last line of the note.';
 
 String noteText = note;
+List<int> missing = []; // plies not in the book; then there are no book moves
+final calls = <String>[];
 String notesWritten = '';
 
 Object? answer(MethodCall call) => switch (call.method) {
@@ -76,6 +78,17 @@ Object? answer(MethodCall call) => switch (call.method) {
     return null;
   }(),
   'opening' => {'eco': 'B13', 'name': 'Caro-Kann Defense: Exchange Variation, Rubinstein Variation'},
+  'missing_moves' => {'plies': missing, 'new': missing},
+  'save_line' => () {
+    final added = missing.length;
+    missing = [];
+    return {'added': added};
+  }(),
+  'undo_save_line' => () {
+    missing = [5, 6];
+    return {'undone': true};
+  }(),
+  'book_moves' when missing.isNotEmpty => [],
   'book_moves' => [
     {'uci': 'f1d3', 'san': 'Bd3', 'weight': 12, 'star': true, 'starred': true},
     {'uci': 'c2c4', 'san': 'c4', 'weight': 5},
@@ -270,8 +283,13 @@ void main() {
   setUp(() {
     noteText = note;
     notesWritten = '';
+    missing = [];
+    calls.clear();
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(const MethodChannel('otb/core'), (call) async => jsonEncode(answer(call)));
+    messenger.setMockMethodCallHandler(const MethodChannel('otb/core'), (call) async {
+      calls.add('${call.method} ${call.arguments}');
+      return jsonEncode(answer(call));
+    });
     for (final name in ['otb/ui', 'otb/diag', 'otb/google']) {
       messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
     }
@@ -297,6 +315,112 @@ void main() {
       await save(tester, sheet(done), text == 1 ? 'all' : 'all_large_text');
     });
   }
+
+  group('beyond the book', () {
+    final button = find.text('Save line (2 new moves)');
+    const saved = '2 moves saved to Caro-Kann';
+    const question = 'Save 2 new moves to book.\n\nAre you sure?';
+
+    for (final screen in screens) {
+      testWidgets('${screen.name}: the button fits, Undo is above the buttons', (tester) async {
+        missing = [5, 6];
+        await show(tester, screen, text: 1.3);
+        expect(tester.takeException(), isNull);
+        final menu = rect(tester, find.byTooltip('Menu'));
+        final place = rect(tester, button);
+        expect(place.left, greaterThanOrEqualTo(0));
+        expect(place.right, lessThanOrEqualTo(screen.width));
+        expect(place.bottom, lessThanOrEqualTo(rect(tester, find.byTooltip('Engine on')).top));
+        final name = screen.name.replaceAll(RegExp('[ ,]+'), '_');
+        await save(tester, framed(await picture(tester), screen), 'save_$name');
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.text(question), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await save(tester, framed(await picture(tester), screen), 'save_ask_$name');
+        await tester.tap(find.text('Yes'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(BookStrip), findsOneWidget);
+        expect(rect(tester, find.text(saved)).bottom, lessThanOrEqualTo(menu.top));
+        await save(tester, framed(await picture(tester), screen), 'saved_$name');
+        await tester.tap(find.byTooltip('Engine on').hitTestable()); // not covered
+        await tester.pump();
+      });
+    }
+
+    final phone = screens[2];
+
+    testWidgets('the message goes away by itself', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(calls, contains('save_line [e2e4 c7c6 d2d4 d7d5 e4d5 c6d5]'));
+      expect(find.text(saved), findsOneWidget);
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pumpAndSettle();
+      expect(find.text(saved), findsNothing);
+      expect(calls.where((c) => c.startsWith('undo')), isEmpty);
+    });
+
+    testWidgets('Undo brings the button back', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+      expect(find.text(saved), findsNothing);
+    });
+
+    testWidgets('a long press on a move saves up to it', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone);
+      final move = find.descendant(of: find.byType(NotationLine), matching: find.text('exd5')).last;
+      await tester.longPress(move);
+      await tester.pumpAndSettle();
+      expect(find.text('Save 1 new move to book.\n\nAre you sure?'), findsOneWidget);
+      await tester.tap(find.text('Yes'));
+      await tester.pumpAndSettle();
+      expect(calls, contains('save_line [e2e4 c7c6 d2d4 d7d5 e4d5]'));
+    });
+
+    testWidgets('No saves nothing', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('No'));
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+      expect(calls.where((c) => c.startsWith('save_line')), isEmpty);
+    });
+
+    testWidgets('nothing to save: a long press says so, no button', (tester) async {
+      await show(tester, phone);
+      expect(find.textContaining('Save line'), findsNothing);
+      await tester.longPress(find.descendant(of: find.byType(NotationLine), matching: find.text('exd5')).last);
+      await tester.pumpAndSettle();
+      expect(find.text('Every move up to here is in the book'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('training offers nothing to save', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone, mode: 'train');
+      expect(find.textContaining('Save line'), findsNothing);
+      await tester.longPress(find.descendant(of: find.byType(NotationLine), matching: find.text('exd5')).last);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  });
 
   group('one-line note box', () {
     final short = screens.firstWhere((s) => s.name.startsWith('16x9'));

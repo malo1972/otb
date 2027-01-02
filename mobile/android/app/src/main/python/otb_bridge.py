@@ -313,6 +313,42 @@ def add_move(line: str, uci: str) -> str:
     return "{}"
 
 
+def missing_moves(line: str) -> str:
+    """The plies (1 = the first move) of `line` whose move is not in the
+    book: {"plies": [3, 4, 5], "new": [3, 4, 5]}. new leaves out a move that
+    came before in the line already (a repeated position)."""
+    missing = _book.missing_moves(_board(line).move_stack) if _book is not None else {}
+    seen = set()
+    new = [ply for ply, move in missing.items() if not (move in seen or seen.add(move))]
+    return json.dumps({"plies": list(missing), "new": new})
+
+
+_saved_line = None  # (book, its number of moves, the moves added), for undo_save_line
+
+
+def save_line(line: str) -> str:
+    """Adds the moves of `line` that are not in the book yet."""
+    global _saved_line
+    added = _book.add_line(_board(line).move_stack)
+    _saved_line = (_book, len(_book.entries), added)
+    return json.dumps({"added": len(added)})
+
+
+def undo_save_line() -> str:
+    """Takes the moves of the last save_line out again; {"undone": false} if
+    moves came or went since (they could follow the line's moves) or another
+    book is open."""
+    global _saved_line
+    saved, _saved_line = _saved_line, None
+    if saved is None or saved[0] is not _book:
+        return json.dumps({"undone": False})
+    _book.take_outside_changes()
+    if len(_book.entries) != saved[1]:
+        return json.dumps({"undone": False})
+    _book.delete(saved[2])
+    return json.dumps({"undone": True})
+
+
 def set_weight(line: str, uci: str, weight: str) -> str:
     entry = _entry(line, uci)
     if entry is not None:
