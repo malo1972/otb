@@ -351,7 +351,7 @@ void main() {
 
     final phone = screens[2];
 
-    testWidgets('moves that are not in the book are red-orange', (tester) async {
+    testWidgets('moves that are not in the book are neon red', (tester) async {
       missing = [5, 6];
       await show(tester, phone);
       Color? color(String san) => tester

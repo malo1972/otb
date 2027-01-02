@@ -2744,14 +2744,14 @@ class MoveNumberHeader(QHeaderView):
 class LineTable(QTableWidget):
     """The current line as a two-column score sheet (White | Black, move
     numbers as row headers). The move leading to the current position is
-    selected, moves that are not in the book are red-orange; clicking a
+    selected, moves that are not in the book are neon red; clicking a
     move emits the ply to jump to. A move whose position is a transposition (reached by more
     than one move order of the book) gets the transposition mark, the move
     the training starts after a green flag."""
 
     plyClicked = pyqtSignal(int)
-    NEW_COLOR = QColor("#ff7a3d")  # a move that is not in the book, as in the Android app
-    NEW_SELECTED_COLOR = QColor("#ffd2b8")  # the same on the blue selection: lighter, to be readable
+    NEW_COLOR = QColor("#ff5f74")  # a move that is not in the book, as in the Android app
+    NEW_SELECTED_COLOR = QColor("#ffccd4")  # the same on the blue selection: lighter, to be readable
     TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
     START_ROLE = Qt.ItemDataRole.UserRole + 2
     NEW_ROLE = Qt.ItemDataRole.UserRole + 3
