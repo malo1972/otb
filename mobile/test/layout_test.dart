@@ -77,9 +77,9 @@ Object? answer(MethodCall call) => switch (call.method) {
   }(),
   'opening' => {'eco': 'B13', 'name': 'Caro-Kann Defense: Exchange Variation, Rubinstein Variation'},
   'book_moves' => [
-    {'uci': 'f1d3', 'san': 'Bd3', 'weight': 12, 'mastery': 7, 'star': true, 'starred': true},
-    {'uci': 'c2c4', 'san': 'c4', 'weight': 5, 'mastery': 3},
-    {'uci': 'g1f3', 'san': 'Nf3', 'weight': 2, 'mastery': 0},
+    {'uci': 'f1d3', 'san': 'Bd3', 'weight': 12, 'star': true, 'starred': true},
+    {'uci': 'c2c4', 'san': 'c4', 'weight': 5},
+    {'uci': 'g1f3', 'san': 'Nf3', 'weight': 2},
   ],
   'star_state' => {'book': true, 'own': true, 'line': false},
   'transposition_plies' => {

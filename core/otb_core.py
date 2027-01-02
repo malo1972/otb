@@ -909,13 +909,49 @@ class Book:
         every move of the line leading there that is not in the book yet
         (played in view mode, say) -- without them the new move could not
         be reached from the starting position."""
-        self.take_outside_changes()
-        position = board_before.root()
-        for earlier in board_before.move_stack:
-            if not any(book_move == earlier for _, book_move in self.moves_at(position)):
-                self.add_move(position, earlier)
-            position.push(earlier)
+        self.add_line(board_before.move_stack, board_before.root())
         self.add_move(board_before, move)
+
+    def missing_moves(self, moves: list[chess.Move],
+                      start: chess.Board | None = None) -> dict[int, tuple[int, int, int, int]]:
+        """The moves of a line that are not in the book: ply (1 = the first
+        move) -> what tells the move from others (see _entry_id). A position
+        repeated in the line can name the same move twice."""
+        board = start.copy() if start is not None else chess.Board()
+        missing = {}
+        for ply, move in enumerate(moves, start=1):
+            move_id = (chess.polyglot.zobrist_hash(board), *encode_move(board, move))
+            if not any(_entry_id(e) == move_id for e in self._entries_by_key().get(move_id[0], [])):
+                missing[ply] = move_id
+            board.push(move)
+        return missing
+
+    @_locked
+    def add_line(self, moves: list[chess.Move], start: chess.Board | None = None) -> list[BookEntry]:
+        """Saves a line: adds its moves that are not in the book yet and
+        returns them (delete() takes them out again). Moves already there
+        stay as they are, weight included. Written at once: all or none."""
+        self.take_outside_changes()
+        missing = self.missing_moves(moves, start)
+        if not missing:
+            return []
+        before = len(self.entries)
+        board = start.copy() if start is not None else chess.Board()
+        added_ids = set()
+        for ply, move in enumerate(moves, start=1):
+            if ply in missing and missing[ply] not in added_ids:
+                added_ids.add(missing[ply])
+                self.add_move(board, move, save=False)
+            board.push(move)
+        added = self.entries[before:]
+        try:
+            self.save()
+        except OSError:
+            del self.entries[before:]  # the book stays as it is in the file
+            self._key_index = None
+            self._transposition_cache = None
+            raise
+        return added
 
     @_locked
     def add_move(

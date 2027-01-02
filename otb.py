@@ -86,6 +86,7 @@ from PyQt6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QRect,
     QRectF,
     QSettings,
     QStandardPaths,
@@ -1461,9 +1462,7 @@ def _draw_transposition_mark(painter, x: float, center_y: float, size: float):
     painter.restore()
 
 
-MASTERY_ROLE = Qt.ItemDataRole.UserRole + 1  # book list: the move's mastery 0-10, or None
-STAR_ROLE = Qt.ItemDataRole.UserRole + 2  # book list: "own" (a starred move), "line" (on a star line) or None
-MASTERY_COLOR = QColor("#5cc05c")  # as the Android app's mastery bar
+STAR_ROLE = Qt.ItemDataRole.UserRole + 1  # book list: "own" (a starred move), "line" (on a star line) or None
 
 
 class MoveItemDelegate(QStyledItemDelegate):
@@ -1514,24 +1513,6 @@ class MoveItemDelegate(QStyledItemDelegate):
                 painter.fillPath(path, STAR_COLOR)
             else:
                 painter.strokePath(path, QPen(STAR_COLOR, 1.6))
-            painter.restore()
-        mastery = index.data(MASTERY_ROLE)
-        if mastery is not None:
-            # how well the user knows the move, as in the Android app: a thin
-            # bar under the move, green for what is known
-            metrics = QFontMetricsF(opt.font)
-            san = text.split(" ")[0]
-            bar = QRectF(opt.rect.left() + indent, opt.rect.bottom() - 7, metrics.horizontalAdvance(san), 4)
-            track = QColor(opt.palette.color(QPalette.ColorRole.Text))
-            track.setAlphaF(0.2)
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(track)
-            painter.drawRoundedRect(bar, 2, 2)
-            if mastery > 0:
-                painter.setBrush(MASTERY_COLOR)
-                painter.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * mastery / 10, bar.height()), 2, 2)
             painter.restore()
 
 
@@ -1960,6 +1941,59 @@ def _copy_text(text: str, widget: QWidget, pos: QPoint):
     """To the clipboard, confirmed in widget's window at pos (global)."""
     QApplication.clipboard().setText(text)
     CopiedNote(widget.window(), pos)
+
+
+class UndoNote(QFrame):
+    """A small box over the window: what was done, an Undo and an OK button. Goes away by itself after a while."""
+
+    SHOW_MS = 8000
+
+    def __init__(self, window: QWidget, text: str, undo, area: QRect):
+        """undo is called when the button is clicked; the box stands in the
+        middle of the lower edge of area (in the window)."""
+        super().__init__(window)
+        font = QFont(self.font())
+        font.setPointSizeF(font.pointSizeF() * 1.15)
+        self.label = QLabel(text)
+        self.label.setFont(font)
+        self.undo_button, self.ok_button = QPushButton("Undo"), QPushButton("OK")
+        self.undo_button.clicked.connect(undo)
+        self.ok_button.clicked.connect(self.dismiss)
+        self.label.setStyleSheet(f"color: {BUTTON_SYMBOL_COLOR.name()};")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 6, 6, 6)
+        layout.setSpacing(4)
+        layout.addWidget(self.label)
+        layout.addSpacing(6)
+        for button, color in ((self.undo_button, SYNCED_COLOR), (self.ok_button, BUTTON_SYMBOL_COLOR)):
+            button.setFont(font)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the keys stay with the board
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(
+                f"QPushButton {{ color: {color.name()}; background: transparent; border: none;"
+                " padding: 4px 10px; font-weight: bold; }"
+                f"QPushButton:hover {{ background: {ANTHRACITE_HOVER.name()}; border-radius: 4px; }}")
+            layout.addWidget(button)
+        self.adjustSize()
+        left = area.center().x() - self.width() // 2
+        self.move(max(0, min(left, window.width() - self.width())), max(0, area.bottom() - self.height() - 10))
+        self._timer = QTimer(self, singleShot=True, interval=self.SHOW_MS)
+        self._timer.timeout.connect(self.dismiss)
+        self._timer.start()
+        self.show()
+        self.raise_()
+
+    def dismiss(self):
+        self._timer.stop()
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(FRAME_COLOR, 1.0))
+        painter.setBrush(ANTHRACITE)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
 
 
 class FenSearchDialog(QDialog):
@@ -2644,7 +2678,11 @@ class LineMoveDelegate(QStyledItemDelegate):
         indent = self.indent(opt.rect.width(), opt.fontMetrics)
         fit = opt.rect.width() - self.MARGIN - math.ceil(opt.fontMetrics.horizontalAdvance(text))
         indent = max(self.MARGIN, min(indent, fit))
+        painter.save()
+        if index.data(LineTable.NEW_ROLE) and opt.state & QStyle.StateFlag.State_Selected:
+            painter.setOpacity(0.55)  # paler on the selection, too
         _draw_item_text(painter, opt, index, indent, text)
+        painter.restore()
         if index.data(LineTable.TRANSPOSITION_ROLE):
             metrics = opt.fontMetrics
             size = metrics.height() * 0.75
@@ -2708,15 +2746,16 @@ class MoveNumberHeader(QHeaderView):
 class LineTable(QTableWidget):
     """The current line as a two-column score sheet (White | Black, move
     numbers as row headers). The move leading to the current position is
-    selected, moves after it are greyed out; clicking a move emits the ply
-    to jump to. A move whose position is a transposition (reached by more
+    selected, moves that are not in the book are paler; clicking a move
+    emits the ply to jump to. A move whose position is a transposition (reached by more
     than one move order of the book) gets the transposition mark, the move
     the training starts after a green flag."""
 
     plyClicked = pyqtSignal(int)
-    AHEAD_COLOR = QColor("#888888")
+    NEW_COLOR = QColor("#888888")  # a move that is not in the book
     TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
     START_ROLE = Qt.ItemDataRole.UserRole + 2
+    NEW_ROLE = Qt.ItemDataRole.UserRole + 3
 
     def __init__(self):
         super().__init__(0, 2)
@@ -2740,9 +2779,10 @@ class LineTable(QTableWidget):
         self.setShowGrid(False)
 
     def set_line(self, sans: list[str], current_ply: int, transposition_plies: set[int] = frozenset(),
-                 start_ply: int | None = None):
+                 start_ply: int | None = None, new_plies: set[int] = frozenset()):
         """transposition_plies: the plies (1 = after the first move) whose
-        position is a transposition; start_ply: where the training started."""
+        position is a transposition; start_ply: where the training started;
+        new_plies: the moves that are not in the book."""
         self.blockSignals(True)
         self.hovered_cell = None  # rows are rebuilt; the next mouse move re-detects it
         self.clearSelection()
@@ -2750,11 +2790,14 @@ class LineTable(QTableWidget):
         self.clearContents()
         for i, san in enumerate(sans):
             item = QTableWidgetItem(san)  # alignment: see LineMoveDelegate
-            if i >= current_ply:
-                item.setForeground(QBrush(self.AHEAD_COLOR))
+            if i + 1 in new_plies:
+                item.setForeground(QBrush(self.NEW_COLOR))
+                item.setData(self.NEW_ROLE, True)
+                item.setToolTip("Not in the book: right-click to save the line up to here")
             if i + 1 in transposition_plies:
                 item.setData(self.TRANSPOSITION_ROLE, True)
-                item.setToolTip("Transposition: right-click to see every move order")
+                item.setToolTip("\n".join(filter(None, (
+                    item.toolTip(), "Transposition: right-click to see every move order"))))
             if i + 1 == start_ply:
                 item.setData(self.START_ROLE, True)
                 item.setToolTip("\n".join(filter(None, (item.toolTip(), "The training starts after this move"))))
@@ -3593,6 +3636,7 @@ class MainWindow(QMainWindow):
         self.move_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.move_list.customContextMenuRequested.connect(self._on_context_menu)
 
+        self._undo_note: UndoNote | None = None  # after Save line to book
         self.line_table = LineTable()
         self.line_table.setFont(list_font)  # same size as the book move list
         # book moves keep the same gap from their cell's left border as the
@@ -3885,7 +3929,7 @@ class MainWindow(QMainWindow):
             self._stop_training()
             self.refresh()
         else:
-            self.refresh()  # the move list shows mastery bars in View and Build alike
+            self.refresh()
 
     def _show_mode_menu(self):
         """The mode field: View / Build / Train / Stars mode, looking as they
@@ -5598,6 +5642,13 @@ class MainWindow(QMainWindow):
             transpositions_action = menu.addAction("Transpositions")
             menu.setDefaultAction(transpositions_action)  # bold: what the mark is about
             menu.addSeparator()
+        save_action = None
+        if self.mode not in TRAIN_MODES:
+            count = len(set(self.book.missing_moves(moves).values()))
+            new = f" ({count} new move{'s' if count > 1 else ''})" if count else ""
+            save_action = menu.addAction(f"Save line to book up to here{new}")
+            save_action.setEnabled(count > 0)  # grey: every move is in the book
+            menu.addSeparator()
         play_action = menu.addAction("Autoplay from here")
         menu.addSeparator()
         copy_fen_action = menu.addAction("Copy FEN")
@@ -5607,6 +5658,8 @@ class MainWindow(QMainWindow):
             return
         if chosen == transpositions_action:
             self._show_transpositions(ply)
+        elif chosen == save_action:
+            self._save_line(moves)
         elif chosen == play_action:
             self._start_autoplay(ply)
         elif chosen == copy_fen_action:
@@ -5617,6 +5670,51 @@ class MainWindow(QMainWindow):
         elif chosen == copy_pgn_action:
             # '*' = PGN result terminator (unknown), as in the Transpositions dialog
             _copy_text(f"{chess.Board().variation_san(moves)} *\n", self, self.line_table.viewport().mapToGlobal(pos))
+
+    def _save_line(self, moves: list[chess.Move]):
+        """Saves the moves that are not in the book yet, in View mode too,
+        and offers to undo it."""
+        try:
+            added = self.book.add_line(moves)
+        except OSError as e:
+            QMessageBox.warning(self, "Save Line", f"Could not save the book:\n{e}")
+            return
+        self._dismiss_undo()
+        if added:
+            diagnostics.log(f"Line saved: {len(added)} new moves")
+            self._undo_state = (self.book, len(self.book.entries))
+            name = os.path.splitext(os.path.basename(self.book.path))[0]
+            lists = QRect(self.line_table.mapTo(self, QPoint(0, 0)),
+                          self.move_list.mapTo(self, self.move_list.rect().bottomRight()))
+            self._undo_note = UndoNote(
+                self, f"{len(added)} move{'s' if len(added) > 1 else ''} saved to {name}",
+                lambda: self._undo_save_line(added), lists)
+        self.refresh()
+
+    def _undo_save_line(self, added: list[BookEntry]):
+        self.book.take_outside_changes()
+        if self._undo_fits():
+            try:
+                self.book.delete(added)
+                diagnostics.log(f"Line taken out again: {len(added)} moves")
+            except OSError as e:
+                QMessageBox.warning(self, "Undo", f"Could not save the book:\n{e}")
+        self._dismiss_undo()
+        self.refresh()
+
+    def _undo_fits(self) -> bool:
+        """Whether the saved line can still be taken out: the same book, and
+        no moves came or went since (they could follow the line's moves)."""
+        book, count = self._undo_state
+        return book is self.book and count == len(book.entries) and self.mode not in TRAIN_MODES
+
+    def _dismiss_undo(self):
+        if self._undo_note is not None:
+            try:
+                self._undo_note.dismiss()
+            except RuntimeError:  # its time was up: Qt has deleted it
+                pass
+            self._undo_note = None
 
     def _set_animation_speed(self, speed: str):
         self.board_widget.set_animation_speed(speed)
@@ -5749,6 +5847,8 @@ class MainWindow(QMainWindow):
         if status != self._logged_status:
             self._logged_status = status
             diagnostics.log(status)
+        if self._undo_note is not None and not self._undo_fits():
+            self._dismiss_undo()
         self.board_widget.clear_selection()
         self.board_widget.animate_to_position()
         self.board_widget.set_hover_arrow(None)
@@ -5772,8 +5872,6 @@ class MainWindow(QMainWindow):
     def _populate_move_list(self):
         self.move_list.clear()
         self.move_list.reset_hover()
-        # mastery bars where the open book's side is to move: its own moves
-        user = chess.WHITE if self.book_side == "White" else chess.BLACK
         on_star_line = self.book.line_starred(self.board)
         for entry, move in self.book.moves_at(self.board):
             label = f"{self.board.san(move)} ({entry.weight})"
@@ -5784,8 +5882,6 @@ class MainWindow(QMainWindow):
                 item.setData(STAR_ROLE, "own")
             elif on_star_line:
                 item.setData(STAR_ROLE, "line")
-            if self.board.turn == user:
-                item.setData(MASTERY_ROLE, self.book.mastery(entry))
             item.setForeground(QBrush(_icon_color()))
             self.move_list.addItem(item)
 
@@ -5802,7 +5898,8 @@ class MainWindow(QMainWindow):
             if chess.polyglot.zobrist_hash(board) in transposition_keys:
                 transposition_plies.add(ply)
         self.line_table.set_line(sans, self.ply, transposition_plies,
-                                 self._train_start if self.training is not None else None)
+                                 self._train_start if self.training is not None else None,
+                                 set(self.book.missing_moves(shown)))
 
     def _update_status(self):
         board = self.board

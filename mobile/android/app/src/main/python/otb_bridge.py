@@ -23,7 +23,6 @@ from otb_core import (
     TrainedLines,
     TrainingSession,
     load_book,
-    mastery_day,
     notes_path,
     parse_notes,
     read_package,
@@ -146,7 +145,7 @@ def set_note(line: str, text: str) -> str:
 
 def book_moves(line: str) -> str:
     """The book moves of the position after `line`, most weighted first:
-    [{"uci": "g1f3", "san": "Nf3", "weight": 12, "mastery": 3, "star": true}, ...];
+    [{"uci": "g1f3", "san": "Nf3", "weight": 12, "star": true}, ...];
     star: the move is starred or the line to it already is (a star line);
     starred: the move itself is starred.
     Castling is given as the king's own move (e1g1), the way the board
@@ -156,7 +155,6 @@ def book_moves(line: str) -> str:
     board = chess.Board()
     for uci in line.split():
         board.push_uci(uci)
-    today = mastery_day()
     on_star_line = _book.line_starred(board)
     moves = []
     for entry, move in _book.moves_at(board):
@@ -165,7 +163,6 @@ def book_moves(line: str) -> str:
             "uci": board.parse_san(san).uci(),
             "san": san,
             "weight": entry.weight,
-            "mastery": _book.mastery(entry, today),
             "star": on_star_line or _book.is_starred(entry),
             "starred": _book.is_starred(entry),
         })

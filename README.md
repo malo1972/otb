@@ -14,6 +14,8 @@ OTB offers a $\color{#00FF00}{\text{view-mode}}$, where moves that you enter in 
 
 In $\color{#FF0000}{\text{build-mode}}$ every move you enter is immediately saved to the polyglot file without additional user interaction.   
 
+**<ins>Save a line</ins>** (desktop): moves that are not in your book are paler in the move list. Right-click a move there and choose *Save line to book up to here*, in view-mode or build-mode: all moves up to this one that are missing are added. Moves already in the book stay as they are, and their weight doesn't change. *Undo* in the message below takes the new moves out again.
+
 **<ins>Book color</ins>**: A polyglot repertoire-file is normally built for one side. When you create a book you choose **White**, **Black** or **Both**.   
 The color is stored inside the book file and shown within its file name (`W_`, `B_` or `WB_`) and the statusbar.\
 Change it via <kbd>File</kbd> &rarr; <kbd>Set Book Color</kbd>

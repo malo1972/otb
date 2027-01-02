@@ -294,8 +294,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       },
       'book_moves': {
         'moves': [
-          for (final m in _bookMoves)
-            {'uci': m.move.uci, 'san': m.san, 'weight': m.weight, 'mastery': m.mastery, 'starred': m.starred},
+          for (final m in _bookMoves) {'uci': m.move.uci, 'san': m.san, 'weight': m.weight, 'starred': m.starred},
         ],
         'selected': _selected,
         'requests': _bookRequest,
@@ -3633,8 +3632,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           onLongPress: _moveMenu,
                           emptySlot: settings.bookArrow, // without the arrow there is nothing to hide
                           onPeek: _peeked || settings.emptySlotUsed ? null : () => _peeked = true,
-                          // the user's turn: how well they know each move
-                          showMastery: _position.turn == _userSide,
                         ),
                     ],
                   ),

@@ -38,7 +38,6 @@ class BookMove {
     required this.move,
     required this.san,
     required this.weight,
-    this.mastery = 0,
     this.star = false,
     this.starred = false,
   });
@@ -47,9 +46,6 @@ class BookMove {
   final NormalMove move;
   final String san;
   final int weight;
-
-  /// How reliably the user knows this move, 0-10 (train mode).
-  final int mastery;
 
   /// Starred, or on a star line already.
   final bool star;
@@ -359,7 +355,6 @@ class CoreBridge {
           move: NormalMove.fromUci(m['uci'] as String),
           san: m['san'] as String,
           weight: m['weight'] as int,
-          mastery: m['mastery'] as int? ?? 0,
           star: m['star'] as bool? ?? false,
           starred: m['starred'] as bool? ?? false,
         ),

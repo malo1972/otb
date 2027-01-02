@@ -3,8 +3,7 @@
 // The book moves of the current position as a strip below the board,
 // swiped sideways. The move in the window in the middle is the selected one
 // (its arrow is drawn on the board); tapping any move plays it, a long press
-// (build mode) opens its menu: edit weight, delete. When it is the user's
-// turn, a thin bar under each move shows its mastery (train mode).
+// (build mode) opens its menu: edit weight, delete.
 //
 // As in the notation line above the board, the window stands still in the
 // middle and is only as wide as the move in it. Between two moves is the width
@@ -43,7 +42,6 @@ class BookStrip extends StatefulWidget {
     this.onLongPress,
     this.height = stripHeight,
     this.fontSize = stripFontSize,
-    this.showMastery = false,
     this.emptySlot = false,
     this.onPeek,
   });
@@ -57,9 +55,6 @@ class BookStrip extends StatefulWidget {
   final void Function(BookMove move)? onLongPress;
   final double height;
   final double fontSize;
-
-  /// The moves are the user's: a bar under each shows how well they know it.
-  final bool showMastery;
 
   /// Whether there is an empty slot in front of the first move.
   final bool emptySlot;
@@ -380,7 +375,6 @@ class _BookStripState extends State<BookStrip> {
                                       fontSize: widget.fontSize,
                                       // only the move in the window is lime and bold
                                       current: i == _current,
-                                      showMastery: widget.showMastery,
                                     ),
                                   ),
                                 ),
@@ -462,16 +456,13 @@ Widget transpositionIcon(double size) => RotatedBox(
 );
 
 /// The move as in the notation line: bold and lime in the window, plain
-/// outside it (its weight is not shown; long press to edit it). The
-/// mastery bar sits in the room below the letters, so the move stays in the
-/// middle of the frame and on one line with the others, bar or not.
+/// outside it (its weight is not shown; long press to edit it).
 class _MoveText extends StatelessWidget {
-  const _MoveText({required this.move, required this.current, required this.fontSize, required this.showMastery});
+  const _MoveText({required this.move, required this.current, required this.fontSize});
 
   final BookMove move;
   final bool current;
   final double fontSize;
-  final bool showMastery;
 
   @override
   Widget build(BuildContext context) => Stack(
@@ -493,36 +484,7 @@ class _MoveText extends StatelessWidget {
           color: current ? Theme.of(context).colorScheme.primary : null,
         ),
       ),
-      if (showMastery) Positioned(left: 0, right: 0, bottom: 0, child: _MasteryBar(mastery: move.mastery)),
     ],
-  );
-}
-
-/// Mastery 0-10 as a thin bar as wide as the move: green for what is known,
-/// grey for the rest; all grey for a move never trained.
-class _MasteryBar extends StatelessWidget {
-  const _MasteryBar({required this.mastery});
-
-  final int mastery;
-
-  static const _known = Color(0xFF5CC05C);
-  static const _unknown = Color(0x33FFFFFF);
-
-  @override
-  Widget build(BuildContext context) => Container(
-    height: 4,
-    clipBehavior: Clip.antiAlias,
-    decoration: BoxDecoration(color: _unknown, borderRadius: BorderRadius.circular(2)),
-    alignment: Alignment.centerLeft,
-    // no green part at 0: a width factor of 0 would make the move's measured
-    // width infinite (FractionallySizedBox divides by it)
-    child: mastery <= 0
-        ? null
-        : FractionallySizedBox(
-            widthFactor: mastery.clamp(1, 10) / 10,
-            heightFactor: 1,
-            child: const ColoredBox(color: _known),
-          ),
   );
 }
 
