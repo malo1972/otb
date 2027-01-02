@@ -20,8 +20,8 @@ Sync Books. If you share a book, the app you choose for this (for example
 WhatsApp or e-mail) handles the file under its own privacy policy.
 
 **Sync Books (optional).** From the version that offers Sync Books, you can keep
-your books the same on several devices through your own Google Drive. OTB
-connects to the internet only for this, and only after you have signed in with
+your books the same on several devices through your own Google Drive. Apart from
+Check for Update on the desktop, OTB connects to the internet only for this, and only after you have signed in with
 Google and allowed access.
 
 - *What OTB can access:* only a hidden folder that Google Drive reserves for OTB
@@ -37,6 +37,11 @@ Google and allowed access.
   the key Google issues for access. Your Google password is never visible to OTB.
 - *Google:* Google processes the sign-in and the stored files under its own
   [privacy policy](https://policies.google.com/privacy).
+
+**Check for Update (desktop, optional).** If you choose Help, Check for Update, OTB
+asks GitHub (the Linux snap: the Snap Store) for the newest version number and, if
+you agree, on Windows downloads the installer from GitHub. As with any web page,
+they see your IP address. Nothing about you or your books is sent.
 
 **Deleting synced data and ending access.** To delete the synced data, open
 Google Drive on a computer, go to Settings, then Manage apps, find Opening Tree
@@ -92,8 +97,9 @@ verarbeitet die App, die du dafür wählst (zum Beispiel WhatsApp oder E-Mail),
 die Datei nach ihrer eigenen Datenschutzerklärung.
 
 **Sync Books (freiwillig).** Ab der Version mit Sync Books kannst du deine
-Bücher über dein eigenes Google Drive auf mehreren Geräten gleich halten. Nur
-dafür verbindet sich OTB mit dem Internet, und erst, nachdem du dich bei Google
+Bücher über dein eigenes Google Drive auf mehreren Geräten gleich halten. Abgesehen
+von «Check for Update» am Desktop verbindet sich OTB nur dafür mit dem Internet, und
+erst, nachdem du dich bei Google
 angemeldet und den Zugriff erlaubt hast.
 
 - *Worauf OTB zugreifen kann:* nur auf einen versteckten Ordner, den Google Drive
@@ -111,6 +117,12 @@ angemeldet und den Zugriff erlaubt hast.
   bekommt OTB nie zu sehen.
 - *Google:* Google verarbeitet die Anmeldung und die gespeicherten Dateien nach
   seiner eigenen [Datenschutzerklärung](https://policies.google.com/privacy?hl=de).
+
+**Nach Updates suchen (Desktop, freiwillig).** Wenn du «Help», «Check for Update»
+wählst, fragt OTB bei GitHub (das Linux-Snap: beim Snap Store) nach der neuesten
+Versionsnummer und lädt unter Windows, wenn du zustimmst, das Installationsprogramm
+von GitHub herunter. Wie bei jeder Webseite sehen diese Anbieter deine IP-Adresse.
+Über dich oder deine Bücher wird nichts übermittelt.
 
 **Abgeglichene Daten löschen und Zugriff beenden.** Um die abgeglichenen Daten zu
 löschen, öffne Google Drive am Computer, gehe zu Einstellungen, dann Apps

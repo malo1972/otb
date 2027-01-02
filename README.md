@@ -49,6 +49,8 @@ Left-click a transposed line or use the cursor up/down keys to load it to the ed
 
 **<ins>Report a problem</ins>**: if anything looks wrong, choose <kbd>Help</kbd> &rarr; <kbd>Report a Problem</kbd> (Android: Menu &rarr; Report a Problem) right away. OTB puts a picture of its window, its complete state, your last steps, the error messages and what the operating system knows about a crash into one file, with your books and notes only if you tick that. On Android your mail app opens with the file attached; on the desktop you find it in your Downloads folder (Snap: Documents/OTB) and attach it to a mail yourself. OTB sends nothing by itself. After a crash OTB offers the report at the next start.
 
+**<ins>Check for update</ins>** (desktop): <kbd>Help</kbd> &rarr; <kbd>Check for Update</kbd> looks for a newer version and asks whether to install it. On Windows, OTB downloads the installer, closes, and starts again with the new version. The Linux snap opens your software store on its page; Linux also updates it by itself. On a Mac or from source, the download page opens. OTB looks only when you ask.
+
 **<ins>Autoplay</ins>**: right-click a move in the current line to autoplay from that move to its end. Any click or key stops it. In the Android app, the play button plays the current line from the position on the board and turns into a pause button; at the end of the line, it plays the line again from the beginning.
 
 **<ins>Drawing</ins>**: Draw arrows and mark squares with right mousebutton. It  disappears when you leave the position and is not saved.
@@ -63,7 +65,7 @@ Left-click a transposed line or use the cursor up/down keys to load it to the ed
 **[⬇ Download the installer (OTB-Setup.exe)](https://github.com/malo1972/otb/releases/latest/download/OTB-Setup.exe)**
 
 Run the downloaded file and follow the installer — no Python or admin rights needed. It adds OTB to the Start menu (and, if you like, to the desktop).   
-To update, just run the new installer: it replaces the old version and keeps your books and settings.   
+To update, choose <kbd>Help</kbd> &rarr; <kbd>Check for Update</kbd> or run the new installer: it replaces the old version and keeps your books and settings.   
 Windows may show *"Windows protected your PC"*: click **More info** &rarr; **Run anyway**.
 
 ---

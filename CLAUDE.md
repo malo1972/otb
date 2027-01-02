@@ -11,6 +11,9 @@ Repo: https://github.com/malo1972/otb · project page: https://gambitgear.ch/pro
   (Help > Report a Problem; Qt-free, its docstring lists what is in the zip
   file and what each operating system adds); dialogs in `otb.py`; ship it
   next to `otb.py` (snap; PyInstaller finds it). Tests: `tests/test_report.py`
+- `otb_update.py` – Help > Check for Update (Qt-free; the docstring says what
+  it does on Windows, in the snap and from source); ship it next to `otb.py`.
+  Tests: `tests/test_update.py`
 - `core/otb_core.py` – the book logic without any user interface (Polyglot file
   format, class `Book`: moves per position, transpositions, build mode,
   deleting, PGN import, search) and training (`TrainingSession`; its rounds

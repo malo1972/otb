@@ -62,6 +62,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Help > Check for Update runs this installer with /SILENT: OTB comes back by itself
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent
 
 ; Books and settings live in the user's profile (%APPDATA%\GambitGear\OTB and
 ; the registry), not in {app}, so uninstalling never deletes a user's book.

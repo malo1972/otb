@@ -39,6 +39,7 @@ import chess.polyglot
 import chess.svg
 
 import otb_diagnostics as diagnostics  # next to this file
+import otb_update as update  # next to this file
 
 # The book logic lives in core/otb_core.py, shared with the mobile app.
 # Packaged builds put otb_core.py next to otb.py instead; both work.
@@ -2196,6 +2197,30 @@ class SignInJob(QObject):
             self.done.emit(token)
 
 
+class UpdateJob(QObject):
+    """Runs work(job) for Check for Update in a background thread; done
+    brings its result, or the UpdateError."""
+    progress = pyqtSignal(int)  # percent
+    done = pyqtSignal(object)
+
+    def __init__(self, work):
+        super().__init__()
+        self.work = work
+        self.cancelled = False
+
+    def run(self):
+        try:
+            result = self.work(self)
+        except update.Cancelled:
+            result = None
+        except update.UpdateError as error:
+            result = error
+        except Exception as error:  # noqa: BLE001 -- the window waits for an answer
+            diagnostics.log_error("Check for Update", error)
+            result = update.UpdateError(f"Something went wrong: {error}")
+        self.done.emit(result)
+
+
 class GoogleDriveDialog(QDialog):
     """Sync Books' Google Drive: signed in or not. Signing in opens Google's
     page in the browser, where the user allows access; the dialog notices."""
@@ -3817,6 +3842,7 @@ class MainWindow(QMainWindow):
         self._sync_background = False  # the sync going on doesn't lock the window
         self._after_sync = None  # what the user asked for during such a sync
         self._sync_thread: threading.Thread | None = None
+        self.update_installer = ""  # Check for Update: started when OTB has closed
         self._sync_watch = QTimer(self)  # a book or its notes changed since the sync: unsynced
         self._sync_watch.timeout.connect(self._check_synced)
         self._sync_watch.start(SYNC_WATCH_MS)
@@ -4054,6 +4080,9 @@ class MainWindow(QMainWindow):
         report_action = QAction("Report a Problem…", self)
         report_action.triggered.connect(lambda: self.report_problem())
         help_menu.addAction(report_action)
+        update_action = QAction("Check for Update…", self)
+        update_action.triggered.connect(self.check_for_update)
+        help_menu.addAction(update_action)
         help_menu.addSeparator()
         about_action = QAction("About", self)
         about_action.triggered.connect(self._show_about)
@@ -4321,6 +4350,98 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
+
+    def _update_work(self, label: str, work):
+        """Runs work(job) in the background behind a small window with
+        Cancel. Its result, None if cancelled; raises its UpdateError."""
+        dialog = QProgressDialog(label, "Cancel", 0, 0, self)
+        dialog.setWindowTitle("Check for Update")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoReset(False)
+        dialog.setAutoClose(False)
+        job = UpdateJob(work)
+        loop = QEventLoop()
+        results = []
+
+        def show_progress(percent: int):
+            if not job.cancelled:
+                dialog.setMaximum(100)
+                dialog.setValue(percent)
+
+        def cancel():
+            job.cancelled = True
+            loop.quit()
+
+        job.progress.connect(show_progress)
+        job.done.connect(lambda result: (results.append(result), loop.quit()))
+        dialog.canceled.connect(cancel)
+        threading.Thread(target=job.run, daemon=True, name="update").start()
+        dialog.show()
+        loop.exec()
+        dialog.canceled.disconnect(cancel)  # closing the window counts as Cancel, too
+        dialog.close()
+        if job.cancelled or not results:
+            return None
+        if isinstance(results[0], Exception):
+            raise results[0]
+        return results[0]
+
+    def check_for_update(self):
+        """Help > Check for Update: is there a newer OTB, and install it?
+        What installing means depends on the package, see otb_update.py."""
+        title = "Check for Update"
+        snap = diagnostics.in_snap()
+        try:
+            release = self._update_work("Looking for a newer version…",
+                                        lambda job: update.latest_snap() if snap else update.latest_release())
+            if release is None:
+                return
+            newer = update.is_newer(release.version, APP_VERSION)
+            diagnostics.log(f"Update: {release.version} is the newest version")
+            if not newer:
+                QMessageBox.information(self, title, f"You have the latest version of OTB ({APP_VERSION}).")
+                return
+            install = update.has_installer() and bool(release.installer)
+            if snap:
+                question = "Do you want to install it? Your software store opens."
+            elif install:
+                question = "Do you want to install it? OTB closes and starts again with the new version."
+            else:
+                question = "Do you want to open its download page?"
+            reply = QMessageBox.question(
+                self, title, f"OTB {release.version} is available. You have {APP_VERSION}.\n\n{question}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            if not install:
+                QDesktopServices.openUrl(QUrl(release.page))
+                if snap:
+                    self._show_snap_update()
+                return
+            path = self._update_work(
+                f"Downloading OTB {release.version}…",
+                lambda job: update.download_installer(release, job.progress.emit, lambda: job.cancelled))
+        except update.UpdateError as error:
+            diagnostics.log(f"Update: {error}")
+            QMessageBox.warning(self, title, str(error))
+            return
+        if path is not None:
+            self.update_installer = path  # main() starts it once everything is saved
+            self.close()
+            QApplication.quit()
+
+    def _show_snap_update(self):
+        """A snap can't update itself, and is not updated while it runs."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Check for Update")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText("Close OTB, then click Update in your software store.")
+        box.setInformativeText("Or close OTB and use a terminal:\n"
+                               f"sudo snap refresh {update.SNAP_NAME}\n\n"
+                               "If you do nothing, Linux updates OTB by itself, usually within a day.")
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.exec()
 
     def _show_about(self):
         dialog = QDialog(self)
@@ -6001,6 +6122,8 @@ def main():
     diagnostics.keep_secret(_settings().value("google_refresh_token", "", type=str))
     diagnostics.start(os.path.join(
         QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation), "logs"), APP_VERSION)
+    if update.has_installer():
+        update.clean_up()
     watch = Watch(app)
     _migrate_old_settings()
     window = watch.window = MainWindow(book_path)
@@ -6010,6 +6133,8 @@ def main():
     synced = window.sync_on_exit()
     watch.stop()
     diagnostics.finish()
+    if window.update_installer:
+        update.run_installer(window.update_installer)
     if not synced:
         _settings().sync()
         os._exit(code)  # Google doesn't answer: not waited for (files are written whole or not at all)

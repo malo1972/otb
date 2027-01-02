@@ -25,7 +25,7 @@ apps:
     plugs:
       - home             # books, PGN files and Documents/OTB in the real home folder
       - removable-media  # books on USB sticks (connect by hand: snap connect ...)
-      - network          # Sync Books: the user's Google Drive
+      - network          # Sync Books: the user's Google Drive; Check for Update
       - network-bind     # Google sign-in: the browser hands the answer back on 127.0.0.1
 
 parts:
@@ -98,7 +98,7 @@ parts:
     plugin: nil
     source: .
     override-build: |
-      install -Dm644 otb.py otb_diagnostics.py core/otb_core.py core/otb_sync.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
+      install -Dm644 otb.py otb_diagnostics.py otb_update.py core/otb_core.py core/otb_sync.py otb_icon.png LICENSE.txt -t "$CRAFT_PART_INSTALL/otb"
       # Sync Books' Google client secret, not in Git; without it no sync
       [ ! -f google_secrets.json ] || install -Dm644 google_secrets.json -t "$CRAFT_PART_INSTALL/otb"
       install -Dm644 data/openings.tsv -t "$CRAFT_PART_INSTALL/otb/data"
