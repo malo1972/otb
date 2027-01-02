@@ -14,7 +14,7 @@ OTB offers a $\color{#00FF00}{\text{view-mode}}$, where moves that you enter in 
 
 In $\color{#FF0000}{\text{build-mode}}$ every move you enter is immediately saved to the polyglot file without additional user interaction.   
 
-**<ins>Save a line</ins>**: moves that are not in your book are paler in the move list. Right-click a move there and choose *Save line to book up to here*, in view-mode or build-mode: all moves up to this one that are missing are added. Moves already in the book stay as they are, and their weight doesn't change. *Undo* in the message below takes the new moves out again. In the Android app, the paler moves are in the line above the board: a long press on a move there does the same, and when the position on the board is beyond your book, *Save line* appears in place of the book moves. Both ask before they save.
+**<ins>Save a line</ins>**: moves that are not in your book are red-orange in the move list. Right-click a move there and choose *Save line to book up to here*, in view-mode or build-mode: after a question, all moves up to this one that are missing are added. Moves already in the book stay as they are, and their weight doesn't change. *Undo* in the message below takes the new moves out again. In the Android app, the red-orange moves are in the line above the board: a long press on a move there does the same, and when the position on the board is beyond your book, *Save line* appears in place of the book moves.
 
 **<ins>Book color</ins>**: A polyglot repertoire-file is normally built for one side. When you create a book you choose **White**, **Black** or **Both**.   
 The color is stored inside the book file and shown within its file name (`W_`, `B_` or `WB_`) and the statusbar.\

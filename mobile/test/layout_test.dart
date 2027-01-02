@@ -351,6 +351,18 @@ void main() {
 
     final phone = screens[2];
 
+    testWidgets('moves that are not in the book are red-orange', (tester) async {
+      missing = [5, 6];
+      await show(tester, phone);
+      Color? color(String san) => tester
+          .widget<Text>(find.descendant(of: find.byType(NotationLine), matching: find.text(san)).last)
+          .style
+          ?.color;
+      expect(color('exd5'), newMoveColor);
+      expect(color('cxd5'), newMoveColor); // the current move, too
+      expect(color('d4'), isNot(newMoveColor));
+    });
+
     testWidgets('the message goes away by itself', (tester) async {
       missing = [5, 6];
       await show(tester, phone);

@@ -13,7 +13,7 @@
 // A move after which the position is reached by several move orders of the
 // book (a transposition) is followed by the transposition mark; tapping it
 // goes there and lists the move orders. A move that is not in the book is
-// paler; a long press on a move saves the line up to it.
+// red-orange; a long press on a move saves the line up to it.
 
 import 'package:material_ui/material_ui.dart';
 
@@ -25,6 +25,9 @@ const notationHeight = 80.0;
 
 /// Space on each side of a move: as dense as possible, still easy to tap.
 const _movePadding = 3.0;
+
+/// A move that is not in the book, as on the desktop.
+const newMoveColor = Color(0xFFFF7A3D);
 
 /// Room at both ends of the row.
 const _edge = 8.0;
@@ -51,7 +54,7 @@ class NotationLine extends StatefulWidget {
   final void Function(int ply) onTap;
   final void Function(int ply)? onLongPress;
 
-  /// The moves that are not in the book: paler.
+  /// The moves that are not in the book: red-orange.
   final Set<int> newPlies;
 
   /// The plies after which the position is a transposition: their moves
@@ -175,10 +178,10 @@ class _NotationLineState extends State<NotationLine> {
                   style: TextStyle(
                     fontSize: widget.fontSize,
                     fontWeight: current ? FontWeight.bold : FontWeight.normal,
-                    color: current
-                        ? lime.withValues(alpha: isNew ? 0.6 : 1)
-                        : isNew
-                        ? theme.colorScheme.onSurface.withValues(alpha: 0.45)
+                    color: isNew
+                        ? newMoveColor
+                        : current
+                        ? lime
                         : null,
                   ),
                 ),

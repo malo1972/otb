@@ -1,5 +1,5 @@
 """Save line to book: which moves of a line are missing, adding them at
-once, taking them out again; in the desktop's move list the paler moves, the
+once, taking them out again; in the desktop's move list the color of new moves, the
 right-click entry and the Undo box."""
 import importlib
 import json
@@ -139,13 +139,14 @@ class SaveLineWindowTest(WithBook):
         self.w.show()
         self.w._load_line(board_after(LINE).move_stack)
 
-    def pale(self):
+    def new_moves(self):
         table = self.w.line_table
         return [ply for ply in range(1, len(self.w.game_moves) + 1)
                 if table.item((ply - 1) // 2, (ply - 1) % 2).data(table.NEW_ROLE)]
 
-    def right_click(self, ply, choose="Save line"):
-        """The menu on this move; returns the save entry's (text, enabled)."""
+    def right_click(self, ply, choose="Save line", answer=QMessageBox.StandardButton.Yes):
+        """The menu on this move, the question answered; returns the save
+        entry's (text, enabled)."""
         found = []
 
         def chosen(menu, _pos):
@@ -155,24 +156,36 @@ class SaveLineWindowTest(WithBook):
 
         table = self.w.line_table
         item = table.item((ply - 1) // 2, (ply - 1) % 2)
-        with mock.patch.object(QMenu, "exec", chosen):
+        with mock.patch.object(QMenu, "exec", chosen), \
+                mock.patch.object(QMessageBox, "question", return_value=answer) as self.question:
             self.w._on_line_context_menu(table.visualItemRect(item).center())
         return found[0]
 
-    def test_pale_means_not_in_the_book(self):
-        self.assertEqual(self.pale(), [3, 4, 5])
+    def test_color_means_not_in_the_book(self):
+        self.assertEqual(self.new_moves(), [3, 4, 5])
         self.w.goto_ply(0)  # wherever the board is
-        self.assertEqual(self.pale(), [3, 4, 5])
+        self.assertEqual(self.new_moves(), [3, 4, 5])
 
     def test_saves_up_to_the_clicked_move_in_view_mode(self):
         self.assertEqual(self.w.mode, "VIEW")
         self.assertEqual(self.right_click(4), ("Save line to book up to here (2 new moves)", True))
         self.assertEqual(len(self.saved()), 4)
-        self.assertEqual(self.pale(), [5])
+        self.assertEqual(self.new_moves(), [5])
         self.assertEqual(self.w.ply, 5)  # the board stays where it was
         self.assertEqual(self.w._undo_note.label.text(), "2 moves saved to W_test")
         self.assertEqual(self.right_click(4), ("Save line to book up to here", False))
         self.assertEqual(self.right_click(5, None), ("Save line to book up to here (1 new move)", True))
+
+    def test_asks_first(self):
+        before = self.saved()
+        self.right_click(5, answer=QMessageBox.StandardButton.No)
+        self.assertEqual(self.question.call_args.args[1:3],
+                         ("Saving Line", "Save 3 new moves to book.\n\nAre you sure?"))
+        self.assertEqual(self.saved(), before)
+        self.assertIsNone(self.w._undo_note)
+        self.right_click(3)
+        self.assertIn("Save 1 new move to book.", self.question.call_args.args[2])
+        self.assertEqual(len(self.saved()), 3)
 
     def test_undo(self):
         before = self.saved()
@@ -180,7 +193,7 @@ class SaveLineWindowTest(WithBook):
         self.w.goto_ply(1)  # looking around keeps the box
         self.w._undo_note.undo_button.click()
         self.assertEqual(self.saved(), before)
-        self.assertEqual(self.pale(), [3, 4, 5])
+        self.assertEqual(self.new_moves(), [3, 4, 5])
         self.assertIsNone(self.w._undo_note)
 
     def test_undo_gone_once_the_book_changed(self):
@@ -220,7 +233,7 @@ class SaveLineWindowTest(WithBook):
             self.right_click(5)
         warning.assert_called_once()
         self.assertIsNone(self.w._undo_note)
-        self.assertEqual(self.pale(), [3, 4, 5])
+        self.assertEqual(self.new_moves(), [3, 4, 5])
 
 
 if __name__ == "__main__":

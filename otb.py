@@ -2678,11 +2678,9 @@ class LineMoveDelegate(QStyledItemDelegate):
         indent = self.indent(opt.rect.width(), opt.fontMetrics)
         fit = opt.rect.width() - self.MARGIN - math.ceil(opt.fontMetrics.horizontalAdvance(text))
         indent = max(self.MARGIN, min(indent, fit))
-        painter.save()
-        if index.data(LineTable.NEW_ROLE) and opt.state & QStyle.StateFlag.State_Selected:
-            painter.setOpacity(0.55)  # paler on the selection, too
+        if index.data(LineTable.NEW_ROLE):
+            opt.palette.setColor(QPalette.ColorRole.HighlightedText, LineTable.NEW_SELECTED_COLOR)
         _draw_item_text(painter, opt, index, indent, text)
-        painter.restore()
         if index.data(LineTable.TRANSPOSITION_ROLE):
             metrics = opt.fontMetrics
             size = metrics.height() * 0.75
@@ -2746,13 +2744,14 @@ class MoveNumberHeader(QHeaderView):
 class LineTable(QTableWidget):
     """The current line as a two-column score sheet (White | Black, move
     numbers as row headers). The move leading to the current position is
-    selected, moves that are not in the book are paler; clicking a move
-    emits the ply to jump to. A move whose position is a transposition (reached by more
+    selected, moves that are not in the book are red-orange; clicking a
+    move emits the ply to jump to. A move whose position is a transposition (reached by more
     than one move order of the book) gets the transposition mark, the move
     the training starts after a green flag."""
 
     plyClicked = pyqtSignal(int)
-    NEW_COLOR = QColor("#888888")  # a move that is not in the book
+    NEW_COLOR = QColor("#ff7a3d")  # a move that is not in the book, as in the Android app
+    NEW_SELECTED_COLOR = QColor("#ffd2b8")  # the same on the blue selection: lighter, to be readable
     TRANSPOSITION_ROLE = Qt.ItemDataRole.UserRole + 1
     START_ROLE = Qt.ItemDataRole.UserRole + 2
     NEW_ROLE = Qt.ItemDataRole.UserRole + 3
@@ -5659,7 +5658,7 @@ class MainWindow(QMainWindow):
         if chosen == transpositions_action:
             self._show_transpositions(ply)
         elif chosen == save_action:
-            self._save_line(moves)
+            self._ask_save_line(moves, count)
         elif chosen == play_action:
             self._start_autoplay(ply)
         elif chosen == copy_fen_action:
@@ -5670,6 +5669,18 @@ class MainWindow(QMainWindow):
         elif chosen == copy_pgn_action:
             # '*' = PGN result terminator (unknown), as in the Transpositions dialog
             _copy_text(f"{chess.Board().variation_san(moves)} *\n", self, self.line_table.viewport().mapToGlobal(pos))
+
+    def _ask_save_line(self, moves: list[chess.Move], count: int):
+        """The question before saving, as in the Android app."""
+        reply = QMessageBox.question(
+            self,
+            "Saving Line",
+            f"Save {count} new move{'s' if count > 1 else ''} to book.\n\nAre you sure?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._save_line(moves)
 
     def _save_line(self, moves: list[chess.Move]):
         """Saves the moves that are not in the book yet, in View mode too,
